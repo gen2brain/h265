@@ -84,6 +84,10 @@ type sps struct {
 	transferChar    uint16
 	matrixCoeffs    uint16
 	fullRange       bool
+	sarWidth        int
+	sarHeight       int
+	numUnitsInTick  uint32
+	timeScale       uint32
 	log2MaxPocLsb   uint8
 
 	maxDecPicBuffering uint32
@@ -311,11 +315,24 @@ func parseHRD(c *getBits, commonInfPresent bool, maxSubLayersMinus1 uint8) error
 	return nil
 }
 
+var sampleAspects = [17][2]int{
+	{0, 0}, {1, 1}, {12, 11}, {10, 11}, {16, 11}, {40, 33}, {24, 11}, {20, 11}, {32, 11},
+	{80, 33}, {18, 11}, {15, 11}, {64, 33}, {160, 99}, {4, 3}, {3, 2}, {2, 1},
+}
+
 func parseVUI(c *getBits, s *sps, maxSubLayersMinus1 uint8) error {
 	if c.bit() != 0 {
-		if c.bits(8) == 255 {
-			c.bits(16)
-			c.bits(16)
+		idc := int(c.bits(8))
+
+		switch {
+		case idc == 255:
+			s.sarWidth, s.sarHeight = int(c.bits(16)), int(c.bits(16))
+		case idc < len(sampleAspects):
+			s.sarWidth, s.sarHeight = sampleAspects[idc][0], sampleAspects[idc][1]
+		}
+
+		if s.sarWidth == 0 || s.sarHeight == 0 {
+			s.sarWidth, s.sarHeight = 0, 0
 		}
 	}
 
@@ -355,8 +372,8 @@ func parseVUI(c *getBits, s *sps, maxSubLayersMinus1 uint8) error {
 	}
 
 	if c.bit() != 0 {
-		c.bits(32)
-		c.bits(32)
+		s.numUnitsInTick = c.bits(32)
+		s.timeScale = c.bits(32)
 
 		if c.bit() != 0 {
 			c.ue()

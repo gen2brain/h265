@@ -1,5 +1,7 @@
 package hevc
 
+import "time"
+
 // Picture is one decoded picture. Planes hold either 8-bit or 16-bit samples
 // depending on the bit depth, with Stride in samples.
 type Picture struct {
@@ -25,6 +27,12 @@ type Picture struct {
 	ColorTransfer  uint16
 	ColorMatrix    uint16
 	FullRange      bool
+
+	// SARWidth and SARHeight are the sample aspect ratio, 0:0 when unspecified.
+	SARWidth, SARHeight int
+
+	// FrameDuration is one tick of the VUI timing, 0 when the stream has none.
+	FrameDuration time.Duration
 
 	POC int
 
@@ -192,6 +200,13 @@ func newPicture(pool *picPool, s *sps) *Picture {
 		ColorTransfer:  s.transferChar,
 		ColorMatrix:    s.matrixCoeffs,
 		FullRange:      s.fullRange,
+
+		SARWidth:  s.sarWidth,
+		SARHeight: s.sarHeight,
+	}
+
+	if s.numUnitsInTick != 0 && s.timeScale != 0 {
+		p.FrameDuration = time.Duration(uint64(s.numUnitsInTick) * uint64(time.Second) / uint64(s.timeScale))
 	}
 
 	p.CropX = int(s.confWinLeft) * s.subWidthC

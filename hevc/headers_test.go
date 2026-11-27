@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type streamInfo struct {
@@ -52,6 +53,8 @@ var streams = map[string]streamInfo{
 	"realworld_320x240.h265":               {320, 240, 1, 8, 1, 60},
 	"realworld_720p.h265":                  {1280, 720, 1, 8, 1, 93},
 	"sao.h265":                             {16, 16, 1, 8, 3, 30},
+	"sar_40_33.h265":                       {64, 64, 1, 8, 1, 30},
+	"sar_7_5.h265":                         {64, 64, 1, 8, 1, 30},
 	"scaling_list.h265":                    {16, 16, 1, 8, 3, 30},
 	"signhide.h265":                        {16, 16, 1, 8, 3, 30},
 	"signhide_scaling_320x240.h265":        {320, 240, 1, 8, 1, 60},
@@ -81,6 +84,43 @@ func testdataFiles(t *testing.T) []string {
 	}
 
 	return files
+}
+
+func TestSampleAspectAndDuration(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		w, h     int
+		duration time.Duration
+	}{
+		{"sar_40_33.h265", 40, 33, 40 * time.Millisecond},
+		{"sar_7_5.h265", 7, 5, 1001 * time.Second / 30000},
+		{"pcm_hm_64x64.h265", 0, 0, 0},
+	} {
+		var d Decoder
+
+		var pics []*Picture
+
+		for _, nal := range SplitAnnexB(mustRead(t, filepath.Join("testdata", c.name))) {
+			out, err := d.DecodeNAL(nal)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			pics = append(pics, out...)
+		}
+
+		pics = append(pics, d.Flush()...)
+		if len(pics) == 0 {
+			t.Fatalf("%s: no pictures", c.name)
+		}
+
+		for _, p := range pics {
+			if p.SARWidth != c.w || p.SARHeight != c.h || p.FrameDuration != c.duration {
+				t.Errorf("%s: %d:%d every %v, want %d:%d every %v",
+					c.name, p.SARWidth, p.SARHeight, p.FrameDuration, c.w, c.h, c.duration)
+			}
+		}
+	}
 }
 
 func TestParameterSets(t *testing.T) {
