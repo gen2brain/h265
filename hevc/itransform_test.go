@@ -1052,11 +1052,11 @@ func TestAddResidual16Asm(t *testing.T) {
 
 	r := rand.New(rand.NewPCG(31, 32))
 
-	for _, bitDepth := range []int{10, 12} {
+	for _, bitDepth := range []int{10, 12, 14, 16} {
 		maxV := int32(1)<<bitDepth - 1
 
 		for _, n := range []int{8, 16, 32} {
-			for _, shift := range []int{0, 8, 20 - bitDepth} {
+			for _, shift := range []int{0, 8, 11, max(20-bitDepth, 1)} {
 				stride := n + 5
 
 				coef := make([]int32, n*n)

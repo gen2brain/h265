@@ -7,6 +7,8 @@
 #define SSHL4S(Vd, Vn, Vm)  WORD $(0x4ea04400 | ((Vm) << 16) | ((Vn) << 5) | (Vd))
 #define SQXTN4H(Vd, Vn)     WORD $(0x0e614800 | ((Vn) << 5) | (Vd))
 #define SQXTN2_8H(Vd, Vn)   WORD $(0x4e614800 | ((Vn) << 5) | (Vd))
+#define XTN4H(Vd, Vn)       WORD $(0x0e612800 | ((Vn) << 5) | (Vd))
+#define XTN2_8H(Vd, Vn)     WORD $(0x4e612800 | ((Vn) << 5) | (Vd))
 #define SQXTUN8B(Vd, Vn)    WORD $(0x2e212800 | ((Vn) << 5) | (Vd))
 #define SXTL8H(Vd, Vn)      WORD $(0x0f08a400 | ((Vn) << 5) | (Vd))
 #define SXTL2_8H(Vd, Vn)    WORD $(0x4f08a400 | ((Vn) << 5) | (Vd))
@@ -124,8 +126,8 @@ cols16:
 	SMIN4S(4, 4, 3)
 	SMIN4S(5, 5, 3)
 
-	SQXTN4H(9, 4)
-	SQXTN2_8H(9, 5)
+	XTN4H(9, 4)
+	XTN2_8H(9, 5)
 
 	VST1.P [V9.H8], 16(R9)
 
