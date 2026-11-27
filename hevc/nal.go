@@ -1,6 +1,9 @@
 package hevc
 
-import "bytes"
+import (
+	"bytes"
+	"io"
+)
 
 // NALType is the nal_unit_type field of a NAL unit header.
 type NALType uint8
@@ -70,6 +73,17 @@ type NALUnit struct {
 
 // ParseNAL parses a single NAL unit with a two-byte header and no framing.
 func ParseNAL(data []byte) (NALUnit, bool) {
+	nal, ok := parseHeader(data)
+	if !ok {
+		return NALUnit{}, false
+	}
+
+	nal.RBSP, nal.EPB = unescape(data[2:])
+
+	return nal, true
+}
+
+func parseHeader(data []byte) (NALUnit, bool) {
 	if len(data) < 2 {
 		return NALUnit{}, false
 	}
@@ -84,14 +98,10 @@ func ParseNAL(data []byte) (NALUnit, bool) {
 		return NALUnit{}, false
 	}
 
-	rbsp, epb := unescape(data[2:])
-
 	return NALUnit{
 		Type:       NALType(b0 >> 1 & 0x3f),
 		LayerID:    b0&0x01<<5 | b1>>3,
 		TemporalID: tidPlus1 - 1,
-		RBSP:       rbsp,
-		EPB:        epb,
 	}, true
 }
 
@@ -181,9 +191,11 @@ func unescape(data []byte) ([]byte, []uint32) {
 		return data, nil
 	}
 
-	rbsp := make([]byte, 0, len(data))
+	return unescapeTo(make([]byte, 0, len(data)), nil, data)
+}
 
-	var epb []uint32
+func unescapeTo(rbsp []byte, epb []uint32, data []byte) ([]byte, []uint32) {
+	rbsp, epb = rbsp[:0], epb[:0]
 
 	for i := 0; i < len(data); {
 		if i+2 < len(data) && data[i] == 0 && data[i+1] == 0 && data[i+2] == 3 {
@@ -332,4 +344,129 @@ func SPSFormat(sps []byte) (chromaFormat, bitDepthLuma, bitDepthChroma int, ok b
 	}
 
 	return int(s.chromaFormatIDC), int(s.bitDepthLuma), int(s.bitDepthChroma), true
+}
+
+const maxNALSize = 1 << 26
+
+// NALReader reads NAL units from an Annex B byte stream.
+type NALReader struct {
+	r     io.Reader
+	buf   []byte
+	start int
+	scan  int
+	found bool
+	err   error
+	rbsp  []byte
+	epb   []uint32
+	limit int
+}
+
+// NewNALReader reads from r, holding about one NAL unit in memory.
+func NewNALReader(r io.Reader) *NALReader {
+	return &NALReader{r: r, limit: maxNALSize}
+}
+
+func (r *NALReader) fill() bool {
+	if r.err != nil {
+		return false
+	}
+
+	if r.start > 0 && r.start >= len(r.buf)/2 {
+		n := copy(r.buf, r.buf[r.start:])
+		r.buf = r.buf[:n]
+		r.scan -= r.start
+		r.start = 0
+	}
+
+	if len(r.buf) == cap(r.buf) {
+		r.buf = append(r.buf, make([]byte, max(4096, len(r.buf)))...)[:len(r.buf)]
+	}
+
+	n, err := r.r.Read(r.buf[len(r.buf):cap(r.buf)])
+	r.buf = r.buf[:len(r.buf)+n]
+
+	if err != nil {
+		r.err = err
+	}
+
+	return n > 0 || err == nil
+}
+
+// Next is the next NAL unit, valid until the next call; io.EOF after the last.
+func (r *NALReader) Next() (NALUnit, error) {
+	for !r.found {
+		next, _, ok := startCode(r.buf, r.scan)
+		if ok {
+			r.start, r.scan, r.found = next, next, true
+
+			break
+		}
+
+		r.scan = max(len(r.buf)-2, 0)
+		r.start = r.scan
+
+		if !r.fill() {
+			return NALUnit{}, r.final()
+		}
+	}
+
+	for {
+		next, sc, ok := startCode(r.buf, r.scan)
+
+		if !ok && len(r.buf)-r.start > r.limit {
+			r.found = false
+			r.scan = max(len(r.buf)-2, r.start)
+
+			return NALUnit{}, ErrInvalid
+		}
+
+		if !ok {
+			r.scan = max(len(r.buf)-2, r.start)
+
+			if r.fill() {
+				continue
+			}
+		}
+
+		end := len(r.buf)
+		if ok {
+			end = sc
+			for end > r.start && r.buf[end-1] == 0 {
+				end--
+			}
+		}
+
+		data := r.buf[r.start:end]
+
+		if ok {
+			r.start, r.scan = next, next
+		} else {
+			r.start, r.scan, r.found = len(r.buf), len(r.buf), false
+		}
+
+		nal, valid := parseHeader(data)
+		if !valid {
+			if !ok {
+				return NALUnit{}, r.final()
+			}
+
+			continue
+		}
+
+		nal.RBSP = data[2:]
+		if bytes.Contains(nal.RBSP, []byte{0, 0, 3}) {
+			r.rbsp, r.epb = unescapeTo(r.rbsp, r.epb, nal.RBSP)
+			nal.RBSP, nal.EPB = r.rbsp, r.epb
+		}
+
+		return nal, nil
+	}
+}
+
+func (r *NALReader) final() error {
+	if r.err == io.EOF || r.err == nil {
+		return io.EOF
+	}
+
+	return r.err
 }

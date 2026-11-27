@@ -2,6 +2,8 @@ package hevc
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -267,6 +269,203 @@ func TestRBSPOffsetRoundTrip(t *testing.T) {
 			if got := u.RBSPOffset(u.NALOffset(off)); got != off {
 				t.Fatalf("NALOffset then RBSPOffset of %d gave %d", off, got)
 			}
+		}
+	}
+}
+
+type chunkReader struct {
+	data []byte
+	rng  *rand.Rand
+	max  int
+}
+
+func (c *chunkReader) Read(p []byte) (int, error) {
+	if len(c.data) == 0 {
+		return 0, io.EOF
+	}
+
+	n := min(len(p), len(c.data), 1+c.rng.IntN(c.max))
+	copy(p, c.data[:n])
+	c.data = c.data[n:]
+
+	return n, nil
+}
+
+func readAllNALs(t testing.TB, r *NALReader) []NALUnit {
+	var out []NALUnit
+
+	for {
+		nal, err := r.Next()
+		if err == io.EOF {
+			return out
+		}
+
+		if err != nil {
+			t.Fatalf("NAL %d: %v", len(out), err)
+		}
+
+		nal.RBSP = append([]byte(nil), nal.RBSP...)
+		nal.EPB = append([]uint32(nil), nal.EPB...)
+		out = append(out, nal)
+	}
+}
+
+func sameNALs(a, b []NALUnit) bool {
+	if len(a) != len(b) {
+		return false
+	}
+
+	for i := range a {
+		if a[i].Type != b[i].Type || a[i].LayerID != b[i].LayerID || a[i].TemporalID != b[i].TemporalID ||
+			!bytes.Equal(a[i].RBSP, b[i].RBSP) || !slices.Equal(a[i].EPB, b[i].EPB) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func TestNALReaderMatchesSplit(t *testing.T) {
+	rng := rand.New(rand.NewPCG(41, 42))
+
+	var streams [][]byte
+
+	for _, path := range testdataFiles(t) {
+		streams = append(streams, mustRead(t, path))
+	}
+
+	streams = append(streams,
+		nil, []byte{0, 0}, []byte{0, 0, 1}, []byte{0, 0, 0, 1, 0x40}, []byte{1, 2, 3, 0, 0, 1, 0x26, 1, 0, 0, 3, 1, 0, 0},
+		[]byte{0, 0, 1, 0x80, 1, 0, 0, 1, 0x02, 1, 0, 0, 0, 0, 1, 0x02, 0, 7, 0, 0, 1})
+
+	for range 200 {
+		b := make([]byte, rng.IntN(400))
+		for i := range b {
+			b[i] = []byte{0, 0, 0, 1, 3, byte(rng.UintN(256))}[rng.IntN(6)]
+		}
+
+		streams = append(streams, b)
+	}
+
+	for i, data := range streams {
+		want := SplitAnnexB(data)
+
+		for _, chunk := range []int{1, 2, 3, 7, 64, 1 << 20} {
+			r := NewNALReader(&chunkReader{data: data, rng: rng, max: chunk})
+
+			if got := readAllNALs(t, r); !sameNALs(got, want) {
+				t.Fatalf("stream %d, reads of up to %d bytes: %d units, want %d, or different contents", i, chunk, len(got), len(want))
+			}
+		}
+	}
+}
+
+func TestNALReaderLimit(t *testing.T) {
+	big := append([]byte{0, 0, 1, 0x26, 1}, bytes.Repeat([]byte{0x55}, 5000)...)
+	data := slices.Concat([]byte{0, 0, 1, 0x42, 1, 1, 2}, big, []byte{0, 0, 1, 0x44, 1, 3, 4}, big[:8], []byte{0, 0, 1, 0x4e, 1, 9})
+
+	r := NewNALReader(&chunkReader{data: data, rng: rand.New(rand.NewPCG(1, 1)), max: 512})
+	r.limit = 1000
+
+	var kinds []NALType
+
+	errs := 0
+
+	for {
+		nal, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+
+		if err != nil {
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatal(err)
+			}
+
+			errs++
+
+			continue
+		}
+
+		kinds = append(kinds, nal.Type)
+	}
+
+	if want := []NALType{NALSPS, NALPPS, NALIdrWRadl, NALPrefixSEI}; errs != 1 || !slices.Equal(kinds, want) {
+		t.Fatalf("%d errors and units %v, want 1 error and %v", errs, kinds, want)
+	}
+
+	if cap(r.buf) > 8*1024 {
+		t.Fatalf("buffer grew to %d bytes", cap(r.buf))
+	}
+}
+
+func FuzzNALReader(f *testing.F) {
+	for _, path := range testdataFiles(f)[:8] {
+		f.Add(mustRead(f, path), uint8(7))
+	}
+
+	f.Fuzz(func(t *testing.T, data []byte, chunk uint8) {
+		r := NewNALReader(&chunkReader{data: data, rng: rand.New(rand.NewPCG(uint64(chunk), 1)), max: int(chunk) + 1})
+
+		if got, want := readAllNALs(t, r), SplitAnnexB(data); !sameNALs(got, want) {
+			t.Fatalf("%d units, want %d, or different contents", len(got), len(want))
+		}
+	})
+}
+
+func TestNALReaderDecodes(t *testing.T) {
+	rng := rand.New(rand.NewPCG(43, 44))
+
+	for _, name := range []string{"inter_b.h265", "dep_slices.h265", "ctu64_wpp.h265", "tiles.h265", "realworld_320x240.h265"} {
+		data := mustRead(t, "testdata/"+name)
+
+		decode := func(next func() (NALUnit, error)) []byte {
+			var d Decoder
+
+			var out []byte
+
+			for {
+				nal, err := next()
+				if err == io.EOF {
+					break
+				}
+
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				pics, err := d.DecodeNAL(nal)
+				if err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+
+				for _, p := range pics {
+					out = append(out, planarYUV(p)...)
+				}
+			}
+
+			for _, p := range d.Flush() {
+				out = append(out, planarYUV(p)...)
+			}
+
+			return out
+		}
+
+		nals := SplitAnnexB(data)
+		want := decode(func() (NALUnit, error) {
+			if len(nals) == 0 {
+				return NALUnit{}, io.EOF
+			}
+
+			nal := nals[0]
+			nals = nals[1:]
+
+			return nal, nil
+		})
+
+		r := NewNALReader(&chunkReader{data: data, rng: rng, max: 97})
+		if got := decode(r.Next); !bytes.Equal(got, want) || len(want) == 0 {
+			t.Errorf("%s: decoding through the reader differs", name)
 		}
 	}
 }

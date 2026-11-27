@@ -2160,7 +2160,7 @@ func TestDecodeAgainstFFmpeg(t *testing.T) {
 	}
 }
 
-func mustRead(t *testing.T, path string) []byte {
+func mustRead(t testing.TB, path string) []byte {
 	t.Helper()
 
 	b, err := os.ReadFile(path)

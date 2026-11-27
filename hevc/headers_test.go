@@ -71,7 +71,7 @@ var streams = map[string]streamInfo{
 	"wpp_ctu16.h265":                       {384, 216, 1, 8, 1, 60},
 }
 
-func testdataFiles(t *testing.T) []string {
+func testdataFiles(t testing.TB) []string {
 	t.Helper()
 
 	files, err := filepath.Glob(filepath.Join("testdata", "*.h265"))

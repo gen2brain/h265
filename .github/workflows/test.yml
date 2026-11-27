@@ -49,6 +49,8 @@ jobs:
           target: FuzzDecodeNAL
         - pkg: ./hevc/
           target: FuzzEncode
+        - pkg: ./hevc/
+          target: FuzzNALReader
         - pkg: ./heic/
           target: FuzzDecode
     runs-on: ubuntu-latest
