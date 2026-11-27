@@ -4,6 +4,8 @@ import (
 	"errors"
 	"io"
 	"slices"
+
+	"github.com/gen2brain/h265/hevc"
 )
 
 // ErrInvalid is returned when a file is not a HEIF, or is malformed past the
@@ -193,23 +195,13 @@ type property struct {
 	typ string
 
 	w, h  uint32
-	hvcC  *hevcConfig
+	hvcC  *hevc.Config
 	pixi  []uint8
 	auxC  string
 	angle uint8
 	axis  uint8
 	clap  [8]uint32
 	colr  *colorInfo
-}
-
-// hevcConfig is the HEVCDecoderConfigurationRecord of ISO/IEC 14496-15. The
-// parameter sets travel in it rather than in the item data.
-type hevcConfig struct {
-	chromaFormat   uint8
-	bitDepthLuma   uint8
-	bitDepthChroma uint8
-	lengthSize     int
-	paramSets      [][]byte
 }
 
 type colorInfo struct {
@@ -648,9 +640,9 @@ func (m *metaBox) parseIpco(b []byte) error {
 			p.h = r.u32()
 
 		case "hvcC":
-			c, err := parseHvcC(r)
+			c, err := hevc.ParseConfig(b)
 			if err != nil {
-				return err
+				return ErrInvalid
 			}
 			p.hvcC = c
 
@@ -822,53 +814,4 @@ func (m *metaBox) refsTo(typ string, from uint32) []uint32 {
 	}
 
 	return nil
-}
-
-// parseHvcC reads the HEVCDecoderConfigurationRecord. Everything before the
-// arrays is fixed width, and the profile and level fields are not needed once
-// the parameter sets themselves are in hand.
-func parseHvcC(r *reader) (*hevcConfig, error) {
-	if r.u8() != 1 {
-		return nil, ErrInvalid
-	}
-
-	r.skip(12)
-
-	c := &hevcConfig{}
-
-	r.skip(2)
-	r.skip(1)
-	c.chromaFormat = r.u8() & 3
-	c.bitDepthLuma = r.u8()&7 + 8
-	c.bitDepthChroma = r.u8()&7 + 8
-
-	r.skip(2)
-	c.lengthSize = int(r.u8()&3) + 1
-
-	arrays := int(r.u8())
-	if r.err {
-		return nil, ErrInvalid
-	}
-
-	for range arrays {
-		r.skip(1)
-
-		n := int(r.u16())
-		c.paramSets = slices.Grow(c.paramSets, n)
-
-		for range n {
-			nal := r.bytes(int(r.u16()))
-			if r.err {
-				return nil, ErrInvalid
-			}
-
-			c.paramSets = append(c.paramSets, nal)
-		}
-	}
-
-	if r.err {
-		return nil, ErrInvalid
-	}
-
-	return c, nil
 }

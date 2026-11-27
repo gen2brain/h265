@@ -1758,7 +1758,7 @@ func TestDecodeThumbnail(t *testing.T) {
 	rec := f.meta.prop(it, "hvcC").hvcC
 
 	var nals []hevc.NALUnit
-	for _, b := range rec.paramSets {
+	for _, b := range rec.NALUnits {
 		u, ok := hevc.ParseNAL(b)
 		if !ok {
 			t.Fatal("bad parameter set")
@@ -1770,7 +1770,7 @@ func TestDecodeThumbnail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nals = append(nals, hevc.SplitHVCC(item, rec.lengthSize)...)
+	nals = append(nals, hevc.SplitHVCC(item, rec.LengthSize)...)
 
 	dir := t.TempDir()
 	in := filepath.Join(dir, "thumb.h265")

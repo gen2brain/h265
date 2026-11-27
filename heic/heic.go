@@ -465,7 +465,7 @@ func isAlphaURN(s string) bool {
 // fed to it so the tiles after the first skip the parameter sets they share.
 type itemDecoder struct {
 	d   hevc.Decoder
-	cfg *hevcConfig
+	cfg *hevc.Config
 }
 
 // use sets how many goroutines this decoder's wavefront may take.
@@ -503,7 +503,7 @@ func (f *file) decodeItem(dec *itemDecoder, it *item) (*hevc.Picture, error) {
 	dec.d.FrameSizeLimit(f.limit())
 
 	if dec.cfg != cfg.hvcC {
-		for _, nal := range cfg.hvcC.paramSets {
+		for _, nal := range cfg.hvcC.NALUnits {
 			u, ok := hevc.ParseNAL(nal)
 			if !ok {
 				return nil, ErrInvalid
@@ -519,7 +519,7 @@ func (f *file) decodeItem(dec *itemDecoder, it *item) (*hevc.Picture, error) {
 
 	var out []*hevc.Picture
 
-	for _, u := range hevc.SplitHVCC(data, cfg.hvcC.lengthSize) {
+	for _, u := range hevc.SplitHVCC(data, cfg.hvcC.LengthSize) {
 		pics, err := dec.d.DecodeNAL(u)
 		if err != nil {
 			return nil, wrap(err)
@@ -755,7 +755,7 @@ func (f *file) sequenceConfig() (image.Config, error) {
 	}
 
 	model := color.NRGBAModel
-	if t.hvcC.bitDepthLuma > 8 {
+	if t.hvcC.BitDepthLuma > 8 {
 		model = color.NRGBA64Model
 	}
 
@@ -815,7 +815,7 @@ func (f *file) chromaOf(it *item) (int, int) {
 		return 2, 2
 	}
 
-	return subsampling(int(cfg.hvcC.chromaFormat))
+	return subsampling(cfg.hvcC.ChromaFormat)
 }
 
 // size is the size Decode returns for an item unless AutoRotate transforms

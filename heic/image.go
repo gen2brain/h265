@@ -8,7 +8,7 @@ import (
 )
 
 func colorModelFor(f *file, it *item) color.Model {
-	if p := f.meta.prop(it, "hvcC"); p != nil && p.hvcC != nil && p.hvcC.bitDepthLuma > 8 {
+	if p := f.meta.prop(it, "hvcC"); p != nil && p.hvcC != nil && p.hvcC.BitDepthLuma > 8 {
 		return color.NRGBA64Model
 	}
 

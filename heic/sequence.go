@@ -19,7 +19,7 @@ type track struct {
 	runs      []chunkRun
 	auxl      []uint32
 	auxType   string
-	hvcC      *hevcConfig
+	hvcC      *hevc.Config
 	width     int
 	height    int
 
@@ -269,9 +269,9 @@ func (t *track) parseStbl(b []byte) error {
 						t.auxType = rr.cstr()
 
 					case "hvcC":
-						c, err := parseHvcC(&reader{b: b})
+						c, err := hevc.ParseConfig(b)
 						if err != nil {
-							return err
+							return ErrInvalid
 						}
 						t.hvcC = c
 					}
@@ -498,7 +498,7 @@ func (f *file) decodeTrack(t *track, want int) ([]*hevc.Picture, error) {
 
 	d.FrameSizeLimit(f.limit())
 
-	for _, nal := range t.hvcC.paramSets {
+	for _, nal := range t.hvcC.NALUnits {
 		u, ok := hevc.ParseNAL(nal)
 		if !ok {
 			return nil, ErrInvalid
@@ -521,7 +521,7 @@ func (f *file) decodeTrack(t *track, want int) ([]*hevc.Picture, error) {
 			return nil, err
 		}
 
-		for _, u := range hevc.SplitHVCC(b, t.hvcC.lengthSize) {
+		for _, u := range hevc.SplitHVCC(b, t.hvcC.LengthSize) {
 			pics, err := d.DecodeNAL(u)
 			if err != nil {
 				return nil, wrap(err)
