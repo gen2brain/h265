@@ -214,6 +214,8 @@ func (d *Decoder) Flush() []*Picture {
 // progress, the pictures held back for output, the references and the
 // parameter sets. Pictures already returned stay valid until released.
 func (d *Decoder) Reset() {
+	d.stopFilter()
+
 	if d.cur != nil {
 		d.cur.release()
 	}
@@ -224,6 +226,7 @@ func (d *Decoder) Reset() {
 }
 
 func (d *Decoder) endSequence() {
+	d.stopFilter()
 	d.cur, d.ctu, d.prevSlic = nil, nil, nil
 	d.curRPS, d.poc = refPicSet{}, pocState{}
 	d.seenPicture, d.skipRASL = false, false
@@ -243,9 +246,7 @@ func (d *Decoder) finishPicture() []*Picture {
 			d.cur.Corrupt = true
 		}
 
-		d.ctu.storeColMotion()
-		d.ctu.deblock()
-		d.ctu.applySAO()
+		d.ctu.finishFilter()
 	}
 
 	d.dpbStore(d.cur, d.curOut)
@@ -375,6 +376,9 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 		d.curOut = sh.picOutputFlag
 		d.ctu = newCTUDecoder(d.ctuPrev, s, p, sh, d.cur)
 		d.ctu.threads = d.waveThreads()
+		if d.ctu.threads > 1 {
+			d.ctu.startFilter()
+		}
 		d.ctuPrev = d.ctu
 		d.ctu.poc = poc
 	}
@@ -400,6 +404,12 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 	}
 
 	return done, nil
+}
+
+func (d *Decoder) stopFilter() {
+	if d.ctu != nil && d.ctu.filt != nil {
+		d.ctu.finishFilter()
+	}
 }
 
 func (d *Decoder) missingRefs(rps *refPicSet) int {
@@ -621,7 +631,13 @@ func (d *ctuDecoder) codingTreeUnit(x, y int) error {
 		d.parseSAO(x, y)
 	}
 
-	return d.codingQuadtree(x, y, int(d.s.ctbLog2SizeY), 0)
+	if err := d.codingQuadtree(x, y, int(d.s.ctbLog2SizeY), 0); err != nil {
+		return err
+	}
+
+	d.ctbDone(y >> d.s.ctbLog2SizeY)
+
+	return nil
 }
 
 func (d *Decoder) buildRefLists(sh *sliceHeader) {

@@ -123,8 +123,8 @@ type ctuDecoder struct {
 
 	// Scratch for one prediction unit, the largest being 64x64 luma. Motion
 	// compensation runs for every unit, so none of this may be allocated.
-	saoSrc8  []uint8
-	saoSrc16 []uint16
+	fs   *filterState
+	filt *rowFilter
 
 	mcBuf   [2][64 * 64]int16
 	mcTmp   [(64 + 7) * 64]int32
@@ -180,7 +180,10 @@ func newCTUDecoder(prev *ctuDecoder, s *sps, p *pps, sh *sliceHeader, pic *Pictu
 	mvH := (int(s.picHeightInLumaSamples) + 3) / 4
 	ctbs := int(s.picWidthInCtbs) * int(s.picHeightInCtbs)
 
-	saoSrc8, saoSrc16 := d.saoSrc8, d.saoSrc16
+	fs := d.fs
+	if fs == nil {
+		fs = &filterState{}
+	}
 	scaling, scalingFrom := d.scaling, d.scalingFrom
 	threads := d.threads
 
@@ -218,8 +221,7 @@ func newCTUDecoder(prev *ctuDecoder, s *sps, p *pps, sh *sliceHeader, pic *Pictu
 		scanFor: d.scanFor,
 		built:   d.built,
 
-		saoSrc8:  saoSrc8,
-		saoSrc16: saoSrc16,
+		fs: fs,
 
 		scaling:     scaling,
 		scalingFrom: scalingFrom,

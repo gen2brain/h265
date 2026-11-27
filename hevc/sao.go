@@ -148,9 +148,7 @@ func grow[T any](b []T, n int) []T {
 	return b[:n]
 }
 
-// applySAO is 8.7.3. It reads the picture as deblocking left it, so the source
-// is copied first and every offset is taken from the unfiltered neighbourhood.
-func (d *ctuDecoder) applySAO() {
+func (d *ctuDecoder) saoRow(r int) {
 	nComp := 1
 	if d.s.chromaArrayType() != 0 {
 		nComp = 3
@@ -159,17 +157,17 @@ func (d *ctuDecoder) applySAO() {
 	for cIdx := range nComp {
 		if d.pic.deep() {
 			plane, stride := d.pic.plane16(cIdx)
-			d.saoSrc16 = grow(d.saoSrc16, len(plane))
-			saoPlane(d, plane, stride, cIdx, d.saoSrc16)
+			d.fs.saoSrc16[cIdx] = grow(d.fs.saoSrc16[cIdx], len(plane))
+			saoPlane(d, plane, stride, cIdx, d.fs.saoSrc16[cIdx], r)
 		} else {
 			plane, stride := d.pic.plane8(cIdx)
-			d.saoSrc8 = grow(d.saoSrc8, len(plane))
-			saoPlane(d, plane, stride, cIdx, d.saoSrc8)
+			d.fs.saoSrc8[cIdx] = grow(d.fs.saoSrc8[cIdx], len(plane))
+			saoPlane(d, plane, stride, cIdx, d.fs.saoSrc8[cIdx], r)
 		}
 	}
 }
 
-func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P) {
+func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P, r int) {
 	sw, sh := 1, 1
 	if cIdx > 0 {
 		sw, sh = d.s.subWidthC, d.s.subHeightC
@@ -188,31 +186,33 @@ func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P) {
 
 	picW := int(d.s.picWidthInCtbs)
 
-	// 8.7.3 reads the picture as deblocking left it, so the rows that filter
-	// are copied first, with one row of margin for the classes reaching across.
-	lo, hi := len(d.sao), -1
+	on := false
+	for ctb := r * picW; ctb < (r+1)*picW; ctb++ {
+		if d.saoEnabled(ctb, cIdx) {
+			on = true
 
-	for ctb := range d.sao {
-		if !d.saoEnabled(ctb, cIdx) {
-			continue
+			break
 		}
-
-		lo, hi = min(lo, ctb/picW), max(hi, ctb/picW)
 	}
 
-	if hi < 0 {
+	if !on {
 		return
 	}
 
-	from := max(lo*ctbH-1, 0) * stride
-	to := min(min((hi+1)*ctbH+1, h)*stride, len(plane))
+	first := r * ctbH
+	if r > 0 && d.fs.saoCopied[cIdx] != r-1 {
+		first--
+	}
+
+	d.fs.saoCopied[cIdx] = r
+
+	from := first * stride
+	to := min(min((r+1)*ctbH+1, h)*stride, len(plane))
 
 	copy(src[from:to], plane[from:to])
 
-	// Every block reads the copy and writes only its own samples, so the
-	// blocks spread over the workers once the copy is in place.
-	d.overRows(len(d.sao), func(c0, c1 int) {
-		for ctb := c0; ctb < c1; ctb++ {
+	d.overRows(picW, func(c0, c1 int) {
+		for ctb := r*picW + c0; ctb < r*picW+c1; ctb++ {
 			if !d.saoEnabled(ctb, cIdx) {
 				continue
 			}
@@ -302,7 +302,7 @@ func (d *ctuDecoder) saoEnabled(ctb, cIdx int) bool {
 		return false
 	}
 
-	sl := d.slices[d.ctbSlice[ctb]]
+	sl := d.fs.slices[d.ctbSlice[ctb]]
 
 	if cIdx == 0 {
 		return sl.saoLuma

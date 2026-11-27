@@ -503,10 +503,11 @@ func combinePred[P pixel](dst []P, off, stride, w, h, bd int, buf [2][]int16, m 
 	return nil
 }
 
-// storeColMotion subsamples the picture's motion field to the 16x16 grid the
-// temporal predictor reads, recording reference pictures by POC.
-func (d *ctuDecoder) storeColMotion() {
-	for y := 0; y < int(d.s.picHeightInLumaSamples); y += 16 {
+func (d *ctuDecoder) storeColMotionRow(r int) {
+	y0 := r << d.s.ctbLog2SizeY
+	y1 := min(y0+int(d.s.ctbSizeY), int(d.s.picHeightInLumaSamples))
+
+	for y := y0; y < y1; y += 16 {
 		for x := 0; x < int(d.s.picWidthInLumaSamples); x += 16 {
 			c := &d.pic.Col[d.pic.colIndex(x, y)]
 

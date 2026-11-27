@@ -1,5 +1,10 @@
 package hevc
 
+import (
+	"sync"
+	"sync/atomic"
+)
+
 // Table 8-12.
 var betaTable = [52]uint8{
 	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -181,37 +186,158 @@ func differentMotion(p, q *mvInfo, pPoc, qPoc [2]int32) bool {
 // parameters of 7.4.7.1 are per slice.
 func (d *ctuDecoder) sliceAt(x, y int) *sliceHeader {
 	rs := (y>>d.s.ctbLog2SizeY)*int(d.s.picWidthInCtbs) + x>>d.s.ctbLog2SizeY
-	if rs < 0 || rs >= len(d.ctbSlice) || int(d.ctbSlice[rs]) >= len(d.slices) {
-		return d.sh
+	if rs < 0 || rs >= len(d.ctbSlice) || int(d.ctbSlice[rs]) >= len(d.fs.slices) {
+		return d.fs.slices[len(d.fs.slices)-1]
 	}
 
-	return d.slices[d.ctbSlice[rs]]
+	return d.fs.slices[d.ctbSlice[rs]]
 }
 
-// deblock is 8.7.2: every vertical edge in the picture, then every horizontal
-// one, both on the eight-sample grid. Within a pass each edge writes its own
-// band of eight lines, so the bands split across workers.
-func (d *ctuDecoder) deblock() {
+func (d *ctuDecoder) filterRow(r int) {
+	d.storeColMotionRow(r)
+	d.deblockRow(r)
+
+	if r > 0 {
+		d.saoRow(r - 1)
+	}
+}
+
+func (d *ctuDecoder) filterRows() {
+	d.fs.slices = d.slices
+	d.fs.saoCopied = [3]int{-1, -1, -1}
+
+	rows := int(d.s.picHeightInCtbs)
+	for r := range rows {
+		d.filterRow(r)
+	}
+
+	d.saoRow(rows - 1)
+}
+
+type filterState struct {
+	slices    []*sliceHeader
+	saoCopied [3]int
+	saoSrc8   [3][]uint8
+	saoSrc16  [3][]uint16
+}
+
+type rowFilter struct {
+	mu       sync.Mutex
+	idle     sync.Cond
+	ctbs     []atomic.Int32
+	full     []bool
+	complete int
+	next     int
+	running  bool
+	finished bool
+	slices   []*sliceHeader
+}
+
+func (d *ctuDecoder) startFilter() {
+	rows := int(d.s.picHeightInCtbs)
+	f := &rowFilter{ctbs: make([]atomic.Int32, rows), full: make([]bool, rows)}
+	f.idle.L = &f.mu
+	d.filt = f
+	d.fs.saoCopied = [3]int{-1, -1, -1}
+}
+
+func (f *rowFilter) ready() bool {
+	rows := len(f.full)
+
+	return f.next <= rows && (f.finished || f.complete >= min(f.next+2, rows))
+}
+
+func (d *ctuDecoder) runFilter() {
+	f := d.filt
+	rows := len(f.full)
+
+	for {
+		f.mu.Lock()
+		if !f.ready() {
+			f.running = false
+			f.idle.Broadcast()
+			f.mu.Unlock()
+
+			return
+		}
+
+		r := f.next
+		f.next++
+		d.fs.slices = f.slices
+		f.mu.Unlock()
+
+		if r < rows {
+			d.filterRow(r)
+		} else {
+			d.saoRow(rows - 1)
+		}
+	}
+}
+
+func (d *ctuDecoder) kickFilter() {
+	f := d.filt
+	if !f.running && f.ready() {
+		f.running = true
+
+		go d.runFilter()
+	}
+}
+
+func (d *ctuDecoder) ctbDone(row int) {
+	f := d.filt
+	if f == nil || f.ctbs[row].Add(1) != int32(d.s.picWidthInCtbs) {
+		return
+	}
+
+	f.mu.Lock()
+	f.full[row] = true
+	for f.complete < len(f.full) && f.full[f.complete] {
+		f.complete++
+	}
+	f.slices = d.slices
+	d.kickFilter()
+	f.mu.Unlock()
+}
+
+func (d *ctuDecoder) finishFilter() {
+	f := d.filt
+	if f == nil {
+		d.filterRows()
+
+		return
+	}
+
+	f.mu.Lock()
+	f.finished = true
+	f.slices = d.slices
+	d.kickFilter()
+	for f.running {
+		f.idle.Wait()
+	}
+	f.mu.Unlock()
+
+	d.filt = nil
+}
+
+func (d *ctuDecoder) deblockRow(r int) {
 	w, h := int(d.s.picWidthInLumaSamples), int(d.s.picHeightInLumaSamples)
+	y0 := r << d.s.ctbLog2SizeY
+	y1 := min(y0+int(d.s.ctbSizeY), h)
 
 	for _, vertical := range []bool{true, false} {
-		d.overRows((h+7)/8, func(r0, r1 int) {
-			for r := r0; r < r1; r++ {
-				y := r * 8
+		for y := y0; y < y1; y += 8 {
+			if !vertical && y == 0 {
+				continue
+			}
 
-				if !vertical && y == 0 {
+			for x := 0; x < w; x += 8 {
+				if vertical && x == 0 {
 					continue
 				}
 
-				for x := 0; x < w; x += 8 {
-					if vertical && x == 0 {
-						continue
-					}
-
-					d.deblockEdge(x, y, vertical)
-				}
+				d.deblockEdge(x, y, vertical)
 			}
-		})
+		}
 	}
 }
 
