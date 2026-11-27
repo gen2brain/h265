@@ -397,6 +397,7 @@ func (d *Decoder) generateUnavailable(rps *refPicSet, s *sps) {
 		p := newPicture(&d.pool, s)
 		p.POC = int(poc)
 		p.Corrupt = true
+		p.prog.finish(int(s.picHeightInCtbs))
 
 		for cIdx, plane := range [][]uint8{p.Y, p.Cb, p.Cr} {
 			mid := uint8(1) << (p.depth(cIdx) - 1)

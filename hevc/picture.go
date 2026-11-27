@@ -1,6 +1,10 @@
 package hevc
 
-import "time"
+import (
+	"sync"
+	"sync/atomic"
+	"time"
+)
 
 // Picture is one decoded picture. Planes hold either 8-bit or 16-bit samples
 // depending on the bit depth, with Stride in samples.
@@ -53,8 +57,60 @@ type Picture struct {
 	ColW int
 
 	pool     *picPool
-	refs     int32
+	refs     atomic.Int32
 	released bool
+	prog     *picProgress
+}
+
+type picProgress struct {
+	mu     sync.Mutex
+	cond   sync.Cond
+	motion atomic.Int32
+	final  atomic.Int32
+	done   bool
+}
+
+func newProgress() *picProgress {
+	g := &picProgress{}
+	g.cond.L = &g.mu
+
+	return g
+}
+
+func (g *picProgress) set(v *atomic.Int32, n int) {
+	g.mu.Lock()
+	v.Store(int32(n))
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *picProgress) finish(rows int) {
+	g.mu.Lock()
+	g.motion.Store(int32(rows))
+	g.final.Store(int32(rows))
+	g.done = true
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *picProgress) wait(v *atomic.Int32, n int) {
+	if int(v.Load()) >= n {
+		return
+	}
+
+	g.mu.Lock()
+	for int(v.Load()) < n && !g.done {
+		g.cond.Wait()
+	}
+	g.mu.Unlock()
+}
+
+func (g *picProgress) waitDone() {
+	g.mu.Lock()
+	for !g.done {
+		g.cond.Wait()
+	}
+	g.mu.Unlock()
 }
 
 // Release hands the picture's memory back to the decoder that produced it, to
@@ -72,17 +128,12 @@ func (p *Picture) Release() {
 
 func (p *Picture) acquire() {
 	if p != nil {
-		p.refs++
+		p.refs.Add(1)
 	}
 }
 
 func (p *Picture) release() {
-	if p == nil || p.refs == 0 {
-		return
-	}
-
-	p.refs--
-	if p.refs > 0 {
+	if p == nil || p.refs.Load() == 0 || p.refs.Add(-1) > 0 {
 		return
 	}
 
@@ -138,6 +189,7 @@ const picPoolDepth = 8
 // picPool holds the pictures nobody references any more. A decoder keeps one,
 // so everything it recycles came from the same sequence.
 type picPool struct {
+	mu   sync.Mutex
 	free []cachedPicture
 }
 
@@ -150,6 +202,9 @@ func (pl *picPool) get(g picGeom) (picBufs, bool) {
 	if pl == nil {
 		return picBufs{}, false
 	}
+
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
 
 	for i := len(pl.free) - 1; i >= 0; i-- {
 		if pl.free[i].geom != g {
@@ -172,6 +227,9 @@ func (pl *picPool) put(g picGeom, b picBufs) {
 	if pl == nil {
 		return
 	}
+
+	pl.mu.Lock()
+	defer pl.mu.Unlock()
 
 	if len(pl.free) < picPoolDepth {
 		pl.free = append(pl.free, cachedPicture{g, b})
@@ -247,12 +305,14 @@ func newPicture(pool *picPool, s *sps) *Picture {
 		clear(p.Cb16)
 		clear(p.Cr16)
 
-		p.pool, p.refs = pool, 1
+		p.pool, p.prog = pool, newProgress()
+		p.refs.Store(1)
 
 		return p
 	}
 
-	p.pool, p.refs = pool, 1
+	p.pool, p.prog = pool, newProgress()
+	p.refs.Store(1)
 
 	p.Col = make([]colMotion, g.colLen)
 

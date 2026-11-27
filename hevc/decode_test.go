@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func decodeFile(t *testing.T, path string) []*Picture {
@@ -283,6 +285,7 @@ func TestEncodeLossyIntraTransformChoice(t *testing.T) {
 	}
 
 	var d Decoder
+	d.FrameThreads(1)
 	var pics []*Picture
 	for _, nal := range nals {
 		out, err := d.DecodeNAL(nal)
@@ -375,6 +378,7 @@ func TestEncodeTransformEdges(t *testing.T) {
 				}
 
 				var d Decoder
+				d.FrameThreads(1)
 				var pics []*Picture
 				for _, nal := range e.nals(width, height, rbsp) {
 					out, err := d.DecodeNAL(nal)
@@ -1012,6 +1016,7 @@ func TestEncodeCUSize(t *testing.T) {
 			}
 
 			var d Decoder
+			d.FrameThreads(1)
 			var pics []*Picture
 
 			for _, nal := range nals {
@@ -2302,6 +2307,7 @@ func decodeThreads(t *testing.T, path string, threads int) ([]*Picture, error) {
 	)
 
 	d.Threads(threads)
+	d.FrameThreads(1)
 
 	for _, nal := range SplitAnnexB(data) {
 		out, err := d.DecodeNAL(nal)
@@ -2396,37 +2402,46 @@ func spreadStreams(t testing.TB, n int) []string {
 func decodeQuietly(t *testing.T, data []byte) {
 	t.Helper()
 
-	var d Decoder
+	for _, frames := range []int{1, 4} {
+		var d Decoder
 
-	// One goroutine, so a failure reproduces, and a small picture limit so a
-	// mutated sequence header cannot ask for one that takes seconds to fill.
-	d.Threads(1)
-	d.FrameSizeLimit(1 << 16)
+		// One goroutine, so a failure reproduces, and a small picture limit so a
+		// mutated sequence header cannot ask for one that takes seconds to fill.
+		d.Threads(1)
+		d.FrameThreads(frames)
+		d.FrameSizeLimit(1 << 16)
 
-	release := func(pics []*Picture) {
-		for _, p := range pics {
-			if p.Width <= 0 || p.Height <= 0 {
-				t.Fatalf("decoded %dx%d", p.Width, p.Height)
+		release := func(pics []*Picture) {
+			for _, p := range pics {
+				if p.Width <= 0 || p.Height <= 0 {
+					t.Fatalf("decoded %dx%d", p.Width, p.Height)
+				}
+
+				p.Release()
 			}
-
-			p.Release()
-		}
-	}
-
-	for _, nal := range SplitAnnexB(data) {
-		pics, err := d.DecodeNAL(nal)
-		if err != nil {
-			if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			return
 		}
 
-		release(pics)
-	}
+		failed := false
 
-	release(d.Flush())
+		for _, nal := range SplitAnnexB(data) {
+			pics, err := d.DecodeNAL(nal)
+			if err != nil {
+				if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
+					t.Fatalf("unexpected error: %v", err)
+				}
+
+				failed = true
+
+				break
+			}
+
+			release(pics)
+		}
+
+		if !failed {
+			release(d.Flush())
+		}
+	}
 }
 
 func FuzzDecodeNAL(f *testing.F) {
@@ -2531,6 +2546,7 @@ func TestPictureCompletesOnFinalSlice(t *testing.T) {
 				var d Decoder
 
 				d.Threads(threads)
+				d.FrameThreads(1)
 
 				h := md5.New()
 				tags := map[uint64]bool{}
@@ -3009,5 +3025,85 @@ func TestEncodeColorDescription(t *testing.T) {
 	if _, err := NewEncoder(EncoderOptions{Width: width, Height: height,
 		Color: ColorDescription{Primaries: 256}}); !errors.Is(err, ErrInvalidEncodeInput) {
 		t.Fatalf("a code point beyond eight bits: %v", err)
+	}
+}
+
+func TestFrameThreadsMatchManifest(t *testing.T) {
+	want := referenceMD5(t)
+
+	for _, stream := range testdataFiles(t) {
+		name := filepath.Base(stream)
+
+		sum, ok := want[name]
+		if !ok {
+			continue
+		}
+
+		nals := SplitAnnexB(mustRead(t, stream))
+
+		for _, frames := range []int{2, 4} {
+			for _, threads := range []int{1, 0} {
+				var d Decoder
+				d.FrameThreads(frames)
+				d.Threads(threads)
+
+				h := md5.New()
+
+				var buf []byte
+
+				for _, nal := range nals {
+					buf = append(buf[:0], nal.RBSP...)
+					nal.RBSP = buf
+
+					out, err := d.DecodeNAL(nal)
+					if err != nil {
+						t.Fatalf("%s frames=%d threads=%d: %v", name, frames, threads, err)
+					}
+
+					for i := range buf {
+						buf[i] = 0xa5
+					}
+
+					for _, p := range out {
+						h.Write(planarYUV(p))
+					}
+				}
+
+				for _, p := range d.Flush() {
+					h.Write(planarYUV(p))
+				}
+
+				if got := hex.EncodeToString(h.Sum(nil)); got != sum {
+					t.Errorf("%s frames=%d threads=%d: digest %s, want %s", name, frames, threads, got, sum)
+				}
+			}
+		}
+	}
+}
+
+func TestFrameThreadsAbandoned(t *testing.T) {
+	data := mustRead(t, "testdata/realworld_320x240.h265")
+	nals := SplitAnnexB(data)
+	base := runtime.NumGoroutine()
+
+	for _, n := range []int{len(nals) / 3, len(nals) / 2, len(nals) - 1} {
+		var d Decoder
+		d.FrameThreads(4)
+		d.Threads(4)
+
+		for _, nal := range nals[:n] {
+			if _, err := d.DecodeNAL(nal); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	deadline := time.Now().Add(10 * time.Second)
+	for runtime.NumGoroutine() > base && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if n := runtime.NumGoroutine(); n > base {
+		t.Fatalf("%d goroutines left behind by decoders dropped mid-stream", n-base)
 	}
 }

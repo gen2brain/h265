@@ -84,6 +84,8 @@ single-layer decoder.
 */
 package hevc
 
+import "errors"
+
 // Decoder decodes a HEVC bitstream one NAL unit at a time.
 type Decoder struct {
 	vps map[uint8]*vps
@@ -96,6 +98,13 @@ type Decoder struct {
 	ctu      *ctuDecoder
 	ctuPrev  *ctuDecoder
 	prevSlic *sliceHeader
+
+	frameThreads int
+	work         *frameWorker
+	workers      []*frameWorker
+	freeCtu      []*ctuDecoder
+	asyncErr     error
+	lastTs       int
 
 	dpb            []dpbPicture
 	pool           picPool
@@ -122,6 +131,10 @@ func (d *Decoder) FrameSizeLimit(n int) { d.frameSizeLimit = n }
 // DecodeNAL consumes one NAL unit and returns the pictures ready for output,
 // in output order. Pictures returned beside an error are good.
 func (d *Decoder) DecodeNAL(nal NALUnit) ([]*Picture, error) {
+	return d.deliver(d.decodeNAL(nal))
+}
+
+func (d *Decoder) decodeNAL(nal NALUnit) ([]*Picture, error) {
 	if d.sps == nil {
 		d.vps = make(map[uint8]*vps)
 		d.sps = make(map[uint32]*sps)
@@ -207,6 +220,8 @@ func (d *Decoder) Flush() []*Picture {
 
 	d.endSequence()
 
+	out, _ = d.deliver(out, nil)
+
 	return out
 }
 
@@ -215,6 +230,7 @@ func (d *Decoder) Flush() []*Picture {
 // parameter sets. Pictures already returned stay valid until released.
 func (d *Decoder) Reset() {
 	d.stopFilter()
+	d.drainWorkers()
 
 	if d.cur != nil {
 		d.cur.release()
@@ -222,11 +238,12 @@ func (d *Decoder) Reset() {
 
 	d.clearDPB()
 
-	*d = Decoder{threads: d.threads, frameSizeLimit: d.frameSizeLimit}
+	*d = Decoder{threads: d.threads, frameSizeLimit: d.frameSizeLimit, frameThreads: d.frameThreads}
 }
 
 func (d *Decoder) endSequence() {
 	d.stopFilter()
+	d.drainWorkers()
 	d.cur, d.ctu, d.prevSlic = nil, nil, nil
 	d.curRPS, d.poc = refPicSet{}, pocState{}
 	d.seenPicture, d.skipRASL = false, false
@@ -241,12 +258,21 @@ func (d *Decoder) finishPicture() []*Picture {
 		return nil
 	}
 
+	if d.work != nil {
+		d.closeWorker()
+		d.dpbStore(d.cur, d.curOut)
+		d.cur, d.ctu = nil, nil
+
+		return d.dpbDrain(false)
+	}
+
 	if d.ctu != nil {
 		if !d.ctu.complete() {
 			d.cur.Corrupt = true
 		}
 
 		d.ctu.finishFilter()
+		d.cur.prog.finish(int(d.ctu.s.picHeightInCtbs))
 	}
 
 	d.dpbStore(d.cur, d.curOut)
@@ -374,24 +400,66 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 		d.cur.Tag = nal.Tag
 		d.curLsb = sh.picOrderCntLsb
 		d.curOut = sh.picOutputFlag
-		d.ctu = newCTUDecoder(d.ctuPrev, s, p, sh, d.cur)
-		d.ctu.threads = d.waveThreads()
-		if d.ctu.threads > 1 {
-			d.ctu.startFilter()
+		if d.frameThreaded() {
+			for len(d.workers) >= d.frameCount() {
+				d.asyncErr = errors.Join(d.asyncErr, d.reap(true))
+			}
+
+			var prev *ctuDecoder
+			if n := len(d.freeCtu); n > 0 {
+				prev, d.freeCtu = d.freeCtu[n-1], d.freeCtu[:n-1]
+			}
+
+			d.ctu = newCTUDecoder(prev, s, p, sh, d.cur)
+			d.ctu.threads = d.waveThreads()
+			d.ctu.poc = poc
+			d.startWorker()
+		} else {
+			d.ctu = newCTUDecoder(d.ctuPrev, s, p, sh, d.cur)
+			d.ctu.threads = d.waveThreads()
+			if d.ctu.threads > 1 {
+				d.ctu.startFilter()
+			}
+			d.ctuPrev = d.ctu
+			d.ctu.poc = poc
 		}
-		d.ctuPrev = d.ctu
-		d.ctu.poc = poc
 	}
 
 	if d.cur == nil || d.ctu == nil || sh.picOrderCntLsb != d.curLsb {
 		return done, ErrInvalid
 	}
 
-	d.ctu.sh = sh
+	ts := int(d.ctu.rsToTs[sh.sliceSegmentAddress])
+	if !sh.firstSliceSegmentInPic && ts <= d.lastTs {
+		return done, ErrInvalid
+	}
+
+	d.lastTs = ts
 
 	// 7.4.7.1 signals the active reference counts and the list modification in
 	// every slice header, so the lists belong to the slice, not the picture.
-	d.buildRefLists(sh)
+	refs, missing := d.buildRefLists(sh)
+
+	if d.work != nil {
+		d.submitSlice(nal, sh, refs, missing)
+
+		return done, nil
+	}
+
+	d.ctu.sh = sh
+	d.ctu.sliceRefs = refs
+
+	for l := range 2 {
+		for _, r := range refs.refPics[l] {
+			if r != nil && r.Corrupt {
+				missing = true
+			}
+		}
+	}
+
+	if missing {
+		d.cur.Corrupt = true
+	}
 
 	if err := d.ctu.decodeSliceData(nal, sh); err != nil {
 		d.cur.Corrupt = true
@@ -640,10 +708,16 @@ func (d *ctuDecoder) codingTreeUnit(x, y int) error {
 	return nil
 }
 
-func (d *Decoder) buildRefLists(sh *sliceHeader) {
-	for l := range 2 {
-		d.ctu.refPOC[l], d.ctu.refPics[l], d.ctu.refLong[l] = nil, nil, nil
+type sliceRefs struct {
+	refPOC         [2][]int32
+	refLong        [2][]bool
+	refPics        [2][]*Picture
+	colPic         *Picture
+	noBackwardPred bool
+}
 
+func (d *Decoder) buildRefLists(sh *sliceHeader) (r sliceRefs, missing bool) {
+	for l := range 2 {
 		if sh.sliceType == sliceI || (l == 1 && sh.sliceType != sliceB) {
 			continue
 		}
@@ -660,32 +734,30 @@ func (d *Decoder) buildRefLists(sh *sliceHeader) {
 
 		pocs := buildRefPicList(&d.curRPS, active, modify, entries, l == 1)
 
-		d.ctu.refPOC[l] = pocs
-		d.ctu.refPics[l] = make([]*Picture, len(pocs))
-		d.ctu.refLong[l] = make([]bool, len(pocs))
+		r.refPOC[l] = pocs
+		r.refPics[l] = make([]*Picture, len(pocs))
+		r.refLong[l] = make([]bool, len(pocs))
 
 		for i, p := range pocs {
 			ref := d.dpbFind(p)
-			d.ctu.refPics[l][i] = ref
-			d.ctu.refLong[l][i] = d.dpbLongTerm(p)
+			r.refPics[l][i] = ref
+			r.refLong[l][i] = d.dpbLongTerm(p)
 
-			if ref == nil || ref.Corrupt {
-				d.cur.Corrupt = true
+			if ref == nil {
+				missing = true
 			}
 		}
 	}
 
-	d.ctu.noBackwardPred = true
+	r.noBackwardPred = true
 
 	for l := range 2 {
-		for _, p := range d.ctu.refPOC[l] {
+		for _, p := range r.refPOC[l] {
 			if p > int32(d.ctu.poc) {
-				d.ctu.noBackwardPred = false
+				r.noBackwardPred = false
 			}
 		}
 	}
-
-	d.ctu.colPic = nil
 
 	if sh.temporalMvp {
 		l := 1
@@ -693,8 +765,10 @@ func (d *Decoder) buildRefLists(sh *sliceHeader) {
 			l = 0
 		}
 
-		if int(sh.collocatedRefIdx) < len(d.ctu.refPics[l]) {
-			d.ctu.colPic = d.ctu.refPics[l][sh.collocatedRefIdx]
+		if int(sh.collocatedRefIdx) < len(r.refPics[l]) {
+			r.colPic = r.refPics[l][sh.collocatedRefIdx]
 		}
 	}
+
+	return r, missing
 }

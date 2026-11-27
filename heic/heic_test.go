@@ -2379,9 +2379,8 @@ func TestColorInfoPrecedence(t *testing.T) {
 
 		// Only limited-over-full is corrected: a limited bitstream stays
 		// limited, and a missing picture changes nothing.
-		lim := *pic
-		lim.FullRange = false
-		same(t, f.colorInfo(it, &lim), ColorInfo{Primaries: 1, Transfer: 13, Matrix: 6})
+		lim := &hevc.Picture{ColorPrimaries: 1, ColorTransfer: 13, ColorMatrix: 6}
+		same(t, f.colorInfo(it, lim), ColorInfo{Primaries: 1, Transfer: 13, Matrix: 6})
 		same(t, f.colorInfo(it, nil), ColorInfo{Primaries: 1, Transfer: 13, Matrix: 6})
 	})
 

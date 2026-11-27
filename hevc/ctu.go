@@ -89,12 +89,9 @@ type ctuDecoder struct {
 	curIntra  bool
 	lastMerge bool
 
-	refPOC         [2][]int32
-	refLong        [2][]bool
-	refPics        [2][]*Picture
-	poc            int32
-	colPic         *Picture
-	noBackwardPred bool
+	sliceRefs
+	poc      int32
+	waitRefs bool
 
 	rsToTs  []int32
 	tsToRs  []int32

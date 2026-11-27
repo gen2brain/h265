@@ -402,3 +402,54 @@ func TestPredBiAsm(t *testing.T) {
 		}
 	})
 }
+
+func TestReadBottomsCoverReads(t *testing.T) {
+	const stride, x = 160, 40
+
+	var (
+		scratch [(64 + 7) * 64]int32
+		tmp16   [(64 + 7) * 64]int16
+		pad     [(64 + 7) * (64 + 7)]uint8
+		dst     [64 * 64]int16
+	)
+
+	read := func(name string, f func()) {
+		t.Helper()
+
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("%s: read past the bound: %v", name, r)
+			}
+		}()
+
+		f()
+	}
+
+	for _, h := range []int{4, 8, 16, 32, 64} {
+		for mvy := -40; mvy <= 40; mvy++ {
+			for _, mvx := range []int{0, 1, 6} {
+				y := 32
+				bottom := lumaReadBottom(y, mvy, h)
+				src := make([]uint8, (bottom+1)*stride)
+
+				read("luma", func() {
+					mcLuma(dst[:], 8, src, stride, stride, 4096, x+mvx>>2, y+mvy>>2, mvx&3, mvy&3,
+						4, h, 8, scratch[:], tmp16[:], pad[:])
+				})
+
+				for _, sh := range []int{1, 2} {
+					ch := h / sh
+					cmvy := mvy * 2 / sh
+					py := y/sh + cmvy>>3
+					bottom := chromaReadBottom(py, ch, sh)
+					csrc := make([]uint8, (bottom+1)/sh*stride)
+
+					read("chroma", func() {
+						mcChroma(dst[:], 8, csrc, stride, stride, 4096, x/2+mvx>>3, py, mvx&7, cmvy&7,
+							2, ch, 8, scratch[:], tmp16[:], pad[:])
+					})
+				}
+			}
+		}
+	}
+}

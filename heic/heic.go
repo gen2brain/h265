@@ -471,6 +471,7 @@ type itemDecoder struct {
 // use sets how many goroutines this decoder's wavefront may take.
 func (dec *itemDecoder) use(threads int) *itemDecoder {
 	dec.d.Threads(threads)
+	dec.d.FrameThreads(1)
 
 	return dec
 }

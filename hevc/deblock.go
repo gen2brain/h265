@@ -194,11 +194,15 @@ func (d *ctuDecoder) sliceAt(x, y int) *sliceHeader {
 }
 
 func (d *ctuDecoder) filterRow(r int) {
+	g := d.pic.prog
+
 	d.storeColMotionRow(r)
+	g.set(&g.motion, r+1)
 	d.deblockRow(r)
 
 	if r > 0 {
 		d.saoRow(r - 1)
+		g.set(&g.final, r)
 	}
 }
 

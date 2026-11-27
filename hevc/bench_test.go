@@ -8,7 +8,9 @@ import (
 	"time"
 )
 
-func benchStream(b *testing.B, name string) {
+func benchStream(b *testing.B, name string) { benchFrames(b, name, 1) }
+
+func benchFrames(b *testing.B, name string, frames int) {
 	b.Helper()
 
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -25,6 +27,7 @@ func benchStream(b *testing.B, name string) {
 
 	for b.Loop() {
 		var d Decoder
+		d.FrameThreads(frames)
 
 		for _, nal := range nals {
 			out, err := d.DecodeNAL(nal)
@@ -57,6 +60,16 @@ func BenchmarkDecode720p(b *testing.B)  { benchStream(b, "realworld_720p.h265") 
 func BenchmarkDecode1080p(b *testing.B) { benchStream(b, "1080p.h265") }
 func BenchmarkDecodeTiles(b *testing.B) { benchStream(b, "tiles.h265") }
 func BenchmarkDecode10Bit(b *testing.B) { benchStream(b, "10bit_128x128.h265") }
+
+func BenchmarkDecodeFrames(b *testing.B) {
+	for _, name := range []string{"1080p.h265", "realworld_720p.h265"} {
+		for _, frames := range []int{1, 2, 4} {
+			b.Run(fmt.Sprintf("%s/frames=%d", name, frames), func(b *testing.B) {
+				benchFrames(b, name, frames)
+			})
+		}
+	}
+}
 
 // benchFrame decodes the first picture of a stream into an encoder's planes.
 func benchFrame(b *testing.B, name string) (Frame, int, int) {

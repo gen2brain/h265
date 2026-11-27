@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -117,6 +118,10 @@ func decodeMD5(data []byte) (digest string, err error) {
 	}()
 
 	var d Decoder
+
+	if n, err := strconv.Atoi(os.Getenv("CONFORMANCE_FRAMES")); err == nil {
+		d.FrameThreads(n)
+	}
 
 	h := md5.New()
 

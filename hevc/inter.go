@@ -335,6 +335,16 @@ func (d *ctuDecoder) predictionUnit(x, y, w, h, partIdx, partMode, depth, nCbS, 
 	return d.motionCompensate(x, y, w, h, &m)
 }
 
+func lumaReadBottom(y, mvy, h int) int { return y + mvy>>2 + h + 3 }
+
+func chromaReadBottom(py, ch, sh int) int { return (py+ch+2)*sh - 1 }
+
+func (d *ctuDecoder) waitRows(ref *Picture, bottom int) {
+	rows := int(d.s.picHeightInCtbs)
+	n := min(max(bottom>>d.s.ctbLog2SizeY+1, 1), rows)
+	ref.prog.wait(&ref.prog.final, n)
+}
+
 func (d *ctuDecoder) motionCompensate(x, y, w, h int, m *mvInfo) error {
 	var buf [2][]int16
 
@@ -350,6 +360,10 @@ func (d *ctuDecoder) motionCompensate(x, y, w, h int, m *mvInfo) error {
 		ref := d.refPics[l][m.refIdx[l]]
 		if ref == nil {
 			return ErrInvalid
+		}
+
+		if d.waitRefs {
+			d.waitRows(ref, lumaReadBottom(y, int(m.mv[l].y), h))
 		}
 
 		buf[l] = d.mcBuf[l][:w*h]
@@ -400,6 +414,10 @@ func (d *ctuDecoder) motionCompensate(x, y, w, h int, m *mvInfo) error {
 
 			px, py := x/sw+mvx>>3, y/sh+mvy>>3
 			fx, fy := mvx&7, mvy&7
+
+			if d.waitRefs {
+				d.waitRows(ref, chromaReadBottom(py, ch, sh))
+			}
 
 			if d.pic.deep() {
 				src, stride := ref.plane16(cIdx)
@@ -535,6 +553,11 @@ func (d *ctuDecoder) temporalMV(xPb, yPb, nPbW, nPbH, list int, refPoc int32, re
 	}
 
 	col := d.colPic
+
+	if d.waitRefs {
+		rows := int(d.s.picHeightInCtbs)
+		col.prog.wait(&col.prog.motion, min(max((yPb+nPbH)>>d.s.ctbLog2SizeY+1, 1), rows))
+	}
 
 	try := func(x, y int) (*colMotion, bool) {
 		if x < 0 || y < 0 || x >= col.Width || y >= col.Height {
