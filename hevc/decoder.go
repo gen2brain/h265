@@ -112,6 +112,7 @@ type Decoder struct {
 	frameSizeLimit int
 	poc            pocState
 	curRPS         refPicSet
+	active         *sps
 
 	// 8.1.3: leading pictures associated with an intra random access point
 	// that starts decoding reference pictures that were never decoded, and
@@ -245,7 +246,7 @@ func (d *Decoder) endSequence() {
 	d.stopFilter()
 	d.drainWorkers()
 	d.cur, d.ctu, d.prevSlic = nil, nil, nil
-	d.curRPS, d.poc = refPicSet{}, pocState{}
+	d.curRPS, d.poc, d.active = refPicSet{}, pocState{}, nil
 	d.seenPicture, d.skipRASL = false, false
 	d.clearDPB()
 }
@@ -336,13 +337,19 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 
 		done = append(done, d.finishPicture()...)
 
-		d.maxReorder = int(s.maxNumReorderPics)
-		d.maxLatency = int(s.maxLatencyIncrease)
-		d.maxDecPicBuf = int(s.maxDecPicBuffering) + 1
-
 		// 8.1.3 and 8.3.1: only a random access point that starts decoding
 		// restarts the count; one in mid-stream keeps it.
 		noRaslOutput := nal.Type.IsIRAP() && d.skipRASL
+
+		if !noRaslOutput && d.active != nil && !d.active.sameFormat(s) {
+			return done, ErrInvalid
+		}
+
+		d.active = s
+
+		d.maxReorder = int(s.maxNumReorderPics)
+		d.maxLatency = int(s.maxLatencyIncrease)
+		d.maxDecPicBuf = int(s.maxDecPicBuffering) + 1
 
 		if noRaslOutput {
 			d.poc = pocState{}

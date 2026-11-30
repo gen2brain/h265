@@ -135,6 +135,16 @@ type sps struct {
 	cabacBypassAlignment     bool
 }
 
+func (s *sps) sameFormat(o *sps) bool {
+	return s.picWidthInLumaSamples == o.picWidthInLumaSamples &&
+		s.picHeightInLumaSamples == o.picHeightInLumaSamples &&
+		s.chromaFormatIDC == o.chromaFormatIDC &&
+		s.separateColourPlane == o.separateColourPlane &&
+		s.bitDepthLuma == o.bitDepthLuma &&
+		s.bitDepthChroma == o.bitDepthChroma &&
+		s.ctbLog2SizeY == o.ctbLog2SizeY
+}
+
 type pps struct {
 	id    uint32
 	spsID uint32

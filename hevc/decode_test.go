@@ -2456,6 +2456,46 @@ func fuzzInput(t *testing.T, name string) []byte {
 	return []byte(in)
 }
 
+func TestFormatChangeInSequence(t *testing.T) {
+	for _, frames := range []int{1, 4} {
+		var d Decoder
+
+		d.Threads(1)
+		d.FrameThreads(frames)
+
+		var pics []*Picture
+
+		seen, refused := 0, false
+
+		for _, nal := range SplitAnnexB(fuzzInput(t, "format_change")) {
+			out, err := d.DecodeNAL(nal)
+			pics = append(pics, out...)
+
+			if nal.Type == NALSPS {
+				seen++
+			}
+
+			if seen == 2 && nal.Type.IsVCL() && errors.Is(err, ErrInvalid) {
+				refused = true
+			}
+		}
+
+		pics = append(pics, d.Flush()...)
+
+		if !refused {
+			t.Errorf("frames %d: a picture in a new format was not refused", frames)
+		}
+
+		for _, p := range pics {
+			if p.BitDepthC != 14 {
+				t.Errorf("frames %d: output a %d-bit chroma picture", frames, p.BitDepthC)
+			}
+
+			p.Release()
+		}
+	}
+}
+
 func TestPictureWithoutSlices(t *testing.T) {
 	in := fuzzInput(t, "empty_slice")
 
