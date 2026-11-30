@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -2421,25 +2422,73 @@ func decodeQuietly(t *testing.T, data []byte) {
 			}
 		}
 
-		failed := false
-
 		for _, nal := range SplitAnnexB(data) {
 			pics, err := d.DecodeNAL(nal)
-			if err != nil {
-				if !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
-					t.Fatalf("unexpected error: %v", err)
-				}
-
-				failed = true
-
-				break
+			if err != nil && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrUnsupported) {
+				t.Fatalf("unexpected error: %v", err)
 			}
 
 			release(pics)
 		}
 
-		if !failed {
-			release(d.Flush())
+		release(d.Flush())
+	}
+}
+
+func fuzzInput(t *testing.T, name string) []byte {
+	t.Helper()
+
+	data, err := os.ReadFile(filepath.Join("testdata", "fuzz", "FuzzDecodeNAL", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, quoted, ok := bytes.Cut(data, []byte("[]byte("))
+	if !ok {
+		t.Fatal("bad corpus file")
+	}
+
+	in, err := strconv.Unquote(string(bytes.TrimSuffix(bytes.TrimSpace(quoted), []byte(")"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return []byte(in)
+}
+
+func TestPictureWithoutSlices(t *testing.T) {
+	in := fuzzInput(t, "empty_slice")
+
+	for _, threads := range []int{1, 4} {
+		for _, frames := range []int{1, 4} {
+			var d Decoder
+
+			d.Threads(threads)
+			d.FrameThreads(frames)
+
+			failed := false
+
+			var pics []*Picture
+
+			for _, nal := range SplitAnnexB(in) {
+				out, err := d.DecodeNAL(nal)
+				failed = failed || err != nil
+				pics = append(pics, out...)
+			}
+
+			pics = append(pics, d.Flush()...)
+
+			if frames == 1 && !failed {
+				t.Errorf("threads %d: no error", threads)
+			}
+
+			if len(pics) != 1 || !pics[0].Corrupt {
+				t.Errorf("threads %d frames %d: %d pictures, want one marked corrupt", threads, frames, len(pics))
+			}
+
+			for _, p := range pics {
+				p.Release()
+			}
 		}
 	}
 }

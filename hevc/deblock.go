@@ -324,6 +324,10 @@ func (d *ctuDecoder) finishFilter() {
 }
 
 func (d *ctuDecoder) deblockRow(r int) {
+	if len(d.fs.slices) == 0 {
+		return
+	}
+
 	w, h := int(d.s.picWidthInLumaSamples), int(d.s.picHeightInLumaSamples)
 	y0 := r << d.s.ctbLog2SizeY
 	y1 := min(y0+int(d.s.ctbSizeY), h)
