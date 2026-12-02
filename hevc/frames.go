@@ -166,8 +166,8 @@ func (d *Decoder) deliver(pics []*Picture, err error) ([]*Picture, error) {
 		err = errors.Join(err, d.reap(false))
 	}
 
-	err = errors.Join(err, d.asyncErr)
-	d.asyncErr = nil
+	err = errors.Join(err, d.asyncErr, d.accelErr)
+	d.asyncErr, d.accelErr = nil, nil
 
 	return pics, err
 }

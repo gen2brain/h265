@@ -84,10 +84,19 @@ single-layer decoder.
 */
 package hevc
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
 // Decoder decodes a HEVC bitstream one NAL unit at a time.
 type Decoder struct {
+	// Accel decodes the slices when it is set. Set it before the first NAL unit.
+	Accel Accelerator
+
+	accelRefs []*Picture
+	accelErr  error
+
 	vps map[uint8]*vps
 	sps map[uint32]*sps
 	pps map[uint32]*pps
@@ -153,6 +162,7 @@ func (d *Decoder) decodeNAL(nal NALUnit) ([]*Picture, error) {
 			return nil, err
 		}
 
+		v.raw = slices.Clone(nal.Raw)
 		d.vps[v.id] = v
 
 		return nil, nil
@@ -163,6 +173,7 @@ func (d *Decoder) decodeNAL(nal NALUnit) ([]*Picture, error) {
 			return nil, err
 		}
 
+		s.raw = slices.Clone(nal.Raw)
 		d.sps[s.id] = s
 
 		return nil, nil
@@ -173,6 +184,7 @@ func (d *Decoder) decodeNAL(nal NALUnit) ([]*Picture, error) {
 			return nil, err
 		}
 
+		p.raw = slices.Clone(nal.Raw)
 		d.pps[p.id] = p
 
 		return nil, nil
@@ -234,12 +246,16 @@ func (d *Decoder) Reset() {
 	d.drainWorkers()
 
 	if d.cur != nil {
+		if d.Accel != nil {
+			_ = d.Accel.End()
+		}
+
 		d.cur.release()
 	}
 
 	d.clearDPB()
 
-	*d = Decoder{threads: d.threads, frameSizeLimit: d.frameSizeLimit, frameThreads: d.frameThreads}
+	*d = Decoder{Accel: d.Accel, threads: d.threads, frameSizeLimit: d.frameSizeLimit, frameThreads: d.frameThreads}
 }
 
 func (d *Decoder) endSequence() {
@@ -267,7 +283,10 @@ func (d *Decoder) finishPicture() []*Picture {
 		return d.dpbDrain(false)
 	}
 
-	if d.ctu != nil {
+	if d.Accel != nil {
+		d.accelErr = errors.Join(d.accelErr, d.Accel.End())
+		d.cur.prog.finish(int(d.ctu.s.picHeightInCtbs))
+	} else if d.ctu != nil {
 		if !d.ctu.complete() {
 			d.cur.Corrupt = true
 		}
@@ -397,17 +416,35 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 				done = append(done, q)
 			}
 
-			d.generateUnavailable(&rps, s)
+			if err := d.generateUnavailable(&rps, s, p); err != nil {
+				return done, err
+			}
 		}
 
 		d.curRPS = rps
 
-		d.cur = newPicture(&d.pool, s)
+		cur, err := d.newPicture(s, p)
+		if err != nil {
+			return done, err
+		}
+
+		d.cur = cur
 		d.cur.POC = int(poc)
 		d.cur.Tag = nal.Tag
 		d.curLsb = sh.picOrderCntLsb
 		d.curOut = sh.picOutputFlag
-		if d.frameThreaded() {
+
+		if d.Accel != nil {
+			d.ctu = &ctuDecoder{s: s, p: p, sh: sh, pic: d.cur, poc: poc}
+			d.ctu.buildTileScan()
+
+			if err := d.accelBegin(s, p, sh, poc); err != nil {
+				d.cur.release()
+				d.cur, d.ctu = nil, nil
+
+				return done, err
+			}
+		} else if d.frameThreaded() {
 			for len(d.workers) >= d.frameCount() {
 				d.asyncErr = errors.Join(d.asyncErr, d.reap(true))
 			}
@@ -453,6 +490,10 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 		return done, nil
 	}
 
+	if d.Accel != nil {
+		return done, d.accelSlice(nal, sh, &refs)
+	}
+
 	d.ctu.sh = sh
 	d.ctu.sliceRefs = refs
 
@@ -479,6 +520,23 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 	}
 
 	return done, nil
+}
+
+func (d *Decoder) newPicture(s *sps, p *pps) (*Picture, error) {
+	if d.Accel == nil {
+		return newPicture(&d.pool, s), nil
+	}
+
+	surface, err := d.Accel.NewSurface(s.accelFormat(p))
+	if err != nil {
+		return nil, err
+	}
+
+	pic := newPictureHeader(s)
+	pic.Surface, pic.accel, pic.prog = surface, d.Accel, newProgress()
+	pic.refs.Store(1)
+
+	return pic, nil
 }
 
 func (d *Decoder) stopFilter() {

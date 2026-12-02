@@ -38,6 +38,8 @@ type shortTermRPS struct {
 	deltaPocS1 []int32
 	usedS0     []bool
 	usedS1     []bool
+
+	refDeltaPocs int
 }
 
 func (r *shortTermRPS) numDeltaPocs() int {
@@ -58,6 +60,7 @@ type vps struct {
 	maxDecPicBuffering [maxSubLayers]uint32
 	maxNumReorderPics  [maxSubLayers]uint32
 	maxLatencyIncrease [maxSubLayers]uint32
+	raw                []byte
 }
 
 type sps struct {
@@ -133,6 +136,7 @@ type sps struct {
 	highPrecisionOffsets     bool
 	persistentRiceAdaptation bool
 	cabacBypassAlignment     bool
+	raw                      []byte
 }
 
 func (s *sps) sameFormat(o *sps) bool {
@@ -203,6 +207,7 @@ type pps struct {
 	crQPOffsetList           [maxChromaQPOffsets]int32
 	log2SaoOffsetScaleLuma   uint32
 	log2SaoOffsetScaleChroma uint32
+	raw                      []byte
 }
 
 func parseProfileTierLevel(c *getBits, profilePresent bool, maxSubLayersMinus1 uint8) profileTierLevel {
@@ -1022,6 +1027,7 @@ func parseShortTermRPS(c *getBits, idx, numStRPS int, prev []shortTermRPS) (shor
 		}
 
 		n := ref.numDeltaPocs()
+		rps.refDeltaPocs = n
 		used := make([]bool, n+1)
 		useDelta := make([]bool, n+1)
 

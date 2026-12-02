@@ -52,6 +52,7 @@ type sliceHeader struct {
 	picOrderCntLsb  uint32
 	stRPSFromSPS    bool
 	stRPSIdx        uint32
+	stRPSBits       int
 	stRPS           shortTermRPS
 	ltRPS           longTermRPS
 	temporalMvp     bool
@@ -185,12 +186,14 @@ func parseSliceHeader(rbsp []byte, nalType NALType, s *sps, p *pps) (*sliceHeade
 
 			h.stRPSFromSPS = c.bit() != 0
 			if !h.stRPSFromSPS {
+				start := c.pos()
+
 				rps, err := parseShortTermRPS(&c, len(s.stRPS), len(s.stRPS), s.stRPS)
 				if err != nil {
 					return nil, err
 				}
 
-				h.stRPS = rps
+				h.stRPS, h.stRPSBits = rps, c.pos()-start
 			} else {
 				if len(s.stRPS) == 0 {
 					return nil, ErrInvalid

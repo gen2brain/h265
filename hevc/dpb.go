@@ -388,13 +388,21 @@ func (d *Decoder) resolveLongTerm(rps *refPicSet, log2MaxLsb uint8) {
 // generateUnavailable is 8.3.3. A reference the buffer never received is
 // replaced by a mid-grey picture so a stream joined at a random access point,
 // or one with a broken link, still decodes.
-func (d *Decoder) generateUnavailable(rps *refPicSet, s *sps) {
+func (d *Decoder) generateUnavailable(rps *refPicSet, s *sps, p *pps) error {
+	var failed error
+
 	grey := func(poc int32) {
-		if d.dpbFind(poc) != nil {
+		if failed != nil || d.dpbFind(poc) != nil {
 			return
 		}
 
-		p := newPicture(&d.pool, s)
+		p, err := d.newPicture(s, p)
+		if err != nil {
+			failed = err
+
+			return
+		}
+
 		p.POC = int(poc)
 		p.Corrupt = true
 		p.prog.finish(int(s.picHeightInCtbs))
@@ -424,4 +432,6 @@ func (d *Decoder) generateUnavailable(rps *refPicSet, s *sps) {
 			grey(poc)
 		}
 	}
+
+	return failed
 }

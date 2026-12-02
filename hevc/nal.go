@@ -66,6 +66,9 @@ type NALUnit struct {
 
 	EPB []uint32
 
+	// Raw is the unit as it was in the stream, with its header.
+	Raw []byte
+
 	// Tag is the caller's own label, carried from the first slice of a
 	// picture to Picture.Tag through any reordering.
 	Tag uint64
@@ -79,6 +82,7 @@ func ParseNAL(data []byte) (NALUnit, bool) {
 	}
 
 	nal.RBSP, nal.EPB = unescape(data[2:])
+	nal.Raw = data
 
 	return nal, true
 }
@@ -453,7 +457,7 @@ func (r *NALReader) Next() (NALUnit, error) {
 			continue
 		}
 
-		nal.RBSP = data[2:]
+		nal.RBSP, nal.Raw = data[2:], data
 		if bytes.Contains(nal.RBSP, []byte{0, 0, 3}) {
 			r.rbsp, r.epb = unescapeTo(r.rbsp, r.epb, nal.RBSP)
 			nal.RBSP, nal.EPB = r.rbsp, r.epb

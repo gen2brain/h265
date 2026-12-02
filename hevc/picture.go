@@ -50,6 +50,9 @@ type Picture struct {
 	Y, Cb, Cr       []uint8
 	Y16, Cb16, Cr16 []uint16
 
+	// Surface is the accelerator's memory, which holds the picture instead of the planes.
+	Surface any
+
 	StrideY, StrideC int
 	WidthC, HeightC  int
 
@@ -60,6 +63,7 @@ type Picture struct {
 	refs     atomic.Int32
 	released bool
 	prog     *picProgress
+	accel    Accelerator
 }
 
 type picProgress struct {
@@ -134,6 +138,13 @@ func (p *Picture) acquire() {
 
 func (p *Picture) release() {
 	if p == nil || p.refs.Load() == 0 || p.refs.Add(-1) > 0 {
+		return
+	}
+
+	if p.accel != nil {
+		p.accel.FreeSurface(p.Surface)
+		p.Surface = nil
+
 		return
 	}
 
@@ -247,41 +258,7 @@ func (pl *picPool) put(g picGeom, b picBufs) {
 }
 
 func newPicture(pool *picPool, s *sps) *Picture {
-	p := &Picture{
-		Width:        int(s.picWidthInLumaSamples),
-		Height:       int(s.picHeightInLumaSamples),
-		ChromaFormat: int(s.chromaFormatIDC),
-		BitDepth:     int(s.bitDepthLuma),
-		BitDepthC:    int(s.bitDepthChroma),
-
-		ColorPrimaries: s.colourPrimaries,
-		ColorTransfer:  s.transferChar,
-		ColorMatrix:    s.matrixCoeffs,
-		FullRange:      s.fullRange,
-
-		SARWidth:  s.sarWidth,
-		SARHeight: s.sarHeight,
-	}
-
-	if s.numUnitsInTick != 0 && s.timeScale != 0 {
-		p.FrameDuration = time.Duration(uint64(s.numUnitsInTick) * uint64(time.Second) / uint64(s.timeScale))
-	}
-
-	p.CropX = int(s.confWinLeft) * s.subWidthC
-	p.CropY = int(s.confWinTop) * s.subHeightC
-	p.CropW = int(s.croppedWidth())
-	p.CropH = int(s.croppedHeight())
-
-	p.StrideY = p.Width
-	p.WidthC = p.Width / s.subWidthC
-	p.HeightC = p.Height / s.subHeightC
-	p.StrideC = p.WidthC
-
-	if s.chromaFormatIDC == 0 {
-		p.WidthC, p.HeightC, p.StrideC = 0, 0, 0
-	}
-
-	p.ColW = (p.Width + 15) / 16
+	p := newPictureHeader(s)
 
 	g := picGeom{
 		strideY: p.StrideY, height: p.Height,
@@ -327,6 +304,46 @@ func newPicture(pool *picPool, s *sps) *Picture {
 	p.Y = make([]uint8, p.StrideY*p.Height)
 	p.Cb = make([]uint8, p.StrideC*p.HeightC)
 	p.Cr = make([]uint8, p.StrideC*p.HeightC)
+
+	return p
+}
+
+func newPictureHeader(s *sps) *Picture {
+	p := &Picture{
+		Width:        int(s.picWidthInLumaSamples),
+		Height:       int(s.picHeightInLumaSamples),
+		ChromaFormat: int(s.chromaFormatIDC),
+		BitDepth:     int(s.bitDepthLuma),
+		BitDepthC:    int(s.bitDepthChroma),
+
+		ColorPrimaries: s.colourPrimaries,
+		ColorTransfer:  s.transferChar,
+		ColorMatrix:    s.matrixCoeffs,
+		FullRange:      s.fullRange,
+
+		SARWidth:  s.sarWidth,
+		SARHeight: s.sarHeight,
+	}
+
+	if s.numUnitsInTick != 0 && s.timeScale != 0 {
+		p.FrameDuration = time.Duration(uint64(s.numUnitsInTick) * uint64(time.Second) / uint64(s.timeScale))
+	}
+
+	p.CropX = int(s.confWinLeft) * s.subWidthC
+	p.CropY = int(s.confWinTop) * s.subHeightC
+	p.CropW = int(s.croppedWidth())
+	p.CropH = int(s.croppedHeight())
+
+	p.StrideY = p.Width
+	p.WidthC = p.Width / s.subWidthC
+	p.HeightC = p.Height / s.subHeightC
+	p.StrideC = p.WidthC
+
+	if s.chromaFormatIDC == 0 {
+		p.WidthC, p.HeightC, p.StrideC = 0, 0, 0
+	}
+
+	p.ColW = (p.Width + 15) / 16
 
 	return p
 }
