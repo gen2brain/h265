@@ -3462,6 +3462,75 @@ func TestAcceleratorEndError(t *testing.T) {
 	}
 }
 
+func TestAcceleratorEndPicture(t *testing.T) {
+	for _, name := range []string{"inter_p.h265", "multi_slice.h265", "dep_slices.h265"} {
+		units := accessUnits(SplitAnnexB(mustRead(t, filepath.Join("testdata", name))))
+
+		a := &fakeAccel{t: t}
+		d := &Decoder{Accel: a}
+
+		for i, unit := range units {
+			var got []*Picture
+
+			for _, nal := range unit {
+				out, err := d.DecodeNAL(nal)
+				if err != nil {
+					t.Fatalf("%s: unit %d: %v", name, i, err)
+				}
+
+				got = append(got, out...)
+			}
+
+			if len(got) != 0 && i > 0 {
+				t.Fatalf("%s: unit %d gave %d pictures before EndPicture", name, i, len(got))
+			}
+
+			out, err := d.EndPicture()
+			if err != nil {
+				t.Fatalf("%s: unit %d: %v", name, i, err)
+			}
+
+			got = append(got, out...)
+			if d.maxReorder != 0 || len(got) != 1 || got[0].Surface == nil {
+				t.Fatalf("%s: unit %d gave %d pictures, reordering %d", name, i, len(got), d.maxReorder)
+			}
+
+			got[0].Release()
+		}
+
+		if out, err := d.EndPicture(); len(out) != 0 || err != nil {
+			t.Errorf("%s: EndPicture without a picture: %d pictures, %v", name, len(out), err)
+		}
+
+		if len(d.Flush()) != 0 {
+			t.Errorf("%s: pictures were still held back", name)
+		}
+
+		d.Reset()
+
+		if a.live != 0 || a.pictures != len(units) {
+			t.Errorf("%s: %d surfaces left, %d pictures of %d", name, a.live, a.pictures, len(units))
+		}
+	}
+
+	data := mustRead(t, filepath.Join("testdata", "inter_p.h265"))
+	nals := SplitAnnexB(data)
+	first := accessUnits(nals)[0]
+	a := &fakeAccel{t: t}
+	d := &Decoder{Accel: a}
+
+	for _, nal := range first {
+		if _, err := d.DecodeNAL(nal); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a.failAt = a.calls + 1
+	if _, err := d.EndPicture(); !errors.Is(err, errAccel) {
+		t.Errorf("the error of End was %v", err)
+	}
+}
+
 func TestAcceleratorDamage(t *testing.T) {
 	rng := rand.New(rand.NewPCG(73, 74))
 

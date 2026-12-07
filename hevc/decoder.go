@@ -238,6 +238,13 @@ func (d *Decoder) Flush() []*Picture {
 	return out
 }
 
+// EndPicture completes the picture in progress, which an accelerator cannot
+// tell is complete before the next one starts, and returns the pictures that
+// are then ready for output.
+func (d *Decoder) EndPicture() ([]*Picture, error) {
+	return d.deliver(d.finishPicture(), nil)
+}
+
 // Reset discards everything but the thread and size limits: the picture in
 // progress, the pictures held back for output, the references and the
 // parameter sets. Pictures already returned stay valid until released.
