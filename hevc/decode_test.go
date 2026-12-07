@@ -3526,8 +3526,25 @@ func TestAcceleratorEndPicture(t *testing.T) {
 	}
 
 	a.failAt = a.calls + 1
-	if _, err := d.EndPicture(); !errors.Is(err, errAccel) {
-		t.Errorf("the error of End was %v", err)
+	out, err := d.EndPicture()
+	if !errors.Is(err, errAccel) || len(out) != 1 || !out[0].Corrupt {
+		t.Errorf("the error of End was %v, %d pictures, corrupt %v", err, len(out), len(out) == 1 && out[0].Corrupt)
+	}
+
+	b := &fakeAccel{t: t, failAt: 3}
+	d = &Decoder{Accel: b}
+
+	var sliceErr error
+
+	for _, nal := range first {
+		if _, err := d.DecodeNAL(nal); err != nil {
+			sliceErr = err
+		}
+	}
+
+	out, err = d.EndPicture()
+	if !errors.Is(sliceErr, errAccel) || err != nil || len(out) != 1 || !out[0].Corrupt {
+		t.Errorf("a failed slice: %v, then %v, %d pictures", sliceErr, err, len(out))
 	}
 }
 

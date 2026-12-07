@@ -291,7 +291,11 @@ func (d *Decoder) finishPicture() []*Picture {
 	}
 
 	if d.Accel != nil {
-		d.accelErr = errors.Join(d.accelErr, d.Accel.End())
+		if err := d.Accel.End(); err != nil {
+			d.cur.Corrupt = true
+			d.accelErr = errors.Join(d.accelErr, err)
+		}
+
 		d.cur.prog.finish(int(d.ctu.s.picHeightInCtbs))
 	} else if d.ctu != nil {
 		if !d.ctu.complete() {
@@ -498,7 +502,12 @@ func (d *Decoder) decodeSlice(nal NALUnit) ([]*Picture, error) {
 	}
 
 	if d.Accel != nil {
-		return done, d.accelSlice(nal, sh, &refs)
+		err := d.accelSlice(nal, sh, &refs)
+		if err != nil {
+			d.cur.Corrupt = true
+		}
+
+		return done, err
 	}
 
 	d.ctu.sh = sh
