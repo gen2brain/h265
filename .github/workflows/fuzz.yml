@@ -1,0 +1,33 @@
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+name: Fuzz
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - pkg: ./hevc/
+          target: FuzzDecodeNAL
+        - pkg: ./hevc/
+          target: FuzzEncode
+        - pkg: ./hevc/
+          target: FuzzNALReader
+        - pkg: ./heic/
+          target: FuzzDecode
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: actions/setup-go@v7
+      with:
+        go-version: 1.26.x
+    - name: Fuzz
+      run: go test ${{ matrix.pkg }} -run XXX -fuzz ${{ matrix.target }} -fuzztime 10m
+    - name: Upload failing input
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: fuzz-${{ matrix.target }}
+        path: ${{ matrix.pkg }}testdata/fuzz/
