@@ -53,6 +53,27 @@ func mustRead(t *testing.T, name string) []byte {
 	return b
 }
 
+func TestEncodeFlatExtremes(t *testing.T) {
+	for _, v := range []uint8{0, 255} {
+		src := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+		draw.Draw(src, src.Bounds(), image.NewUniform(color.NRGBA{v, v, v, 255}), image.Point{}, draw.Src)
+		// Force an alpha plane with an opaque first block.
+		src.SetNRGBA(63, 63, color.NRGBA{v, v, v, 128})
+		data, err := encodeToBytes(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := color.NRGBAModel.Convert(img.At(16, 16)).(color.NRGBA)
+		if got != (color.NRGBA{v, v, v, 255}) {
+			t.Errorf("flat %d encoded as %v", v, got)
+		}
+	}
+}
+
 func TestEncode(t *testing.T) {
 	src := image.NewYCbCr(image.Rect(0, 0, 32, 32), image.YCbCrSubsampleRatio420)
 	for i := range src.Y {

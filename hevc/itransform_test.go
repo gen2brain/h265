@@ -511,6 +511,55 @@ func TestLevelError(t *testing.T) {
 	}
 }
 
+func TestLevelErrorOverflow(t *testing.T) {
+	for _, e := range []int64{1 << 28, -(1 << 28)} {
+		if got := levelError(e, 0, 2025); got != math.MaxInt64 {
+			t.Errorf("levelError(%d) = %d, want saturated cost", e, got)
+		}
+	}
+	if got, want := levelError(-1234, 0, 2025), int64(1234*1234*2025); got != want {
+		t.Errorf("levelError(-1234) = %d, want %d", got, want)
+	}
+}
+
+func TestRDOQFlatBlock(t *testing.T) {
+	const n = 32
+	for _, qp := range []int{1, 6, 12, 17, 26, 37, 42, 51} {
+		var e intraEncoder[uint8]
+		e.reset(make([]uint8, 64*64), make([]uint8, 32*32), make([]uint8, 32*32), 64, 64, qp)
+		for _, dc := range []int32{-16384, 16256} {
+			raw, coef := make([]int32, n*n), make([]int32, n*n)
+			raw[0] = dc
+			e.rdoq(coef, raw, n, qp, 0, intraDC)
+			if coef[0] == 0 || (coef[0] < 0) != (dc < 0) {
+				t.Errorf("QP %d: DC %d quantised to %d", qp, dc, coef[0])
+			}
+		}
+	}
+}
+
+// Dropping the last coefficient saves 11 even when the sum crosses the
+// signed cost limit. The earlier coefficients are too large to drop.
+func TestRDOQTruncateLargeCosts(t *testing.T) {
+	var e intraEncoder[uint8]
+	for _, costs := range [][]int64{
+		{math.MaxInt64 - 10, 12},
+		{math.MaxInt64, math.MaxInt64 - 5, 12},
+		{math.MaxInt64, math.MaxInt64, math.MaxInt64 - 10, 12},
+	} {
+		last := len(costs) - 1
+		coef := []int32{2, 2, 2, 2}
+		coef[last] = 1
+		zero := slices.Clone(costs)
+		zero[last] = 1
+		e.truncate(coef, costs, zero, make([]int64, len(costs)),
+			scanOrder[0][scanHor], scanOrder[2][scanHor], last, 4, 0, scanHor, 0)
+		if coef[last] != 0 || coef[last-1] != 2 {
+			t.Errorf("costs %v left coefficients %v", costs, coef[:last+1])
+		}
+	}
+}
+
 // TestRDOQLevels holds the quantiser to what it is allowed to do: a level is
 // either what rounding would give, one less, or nothing at all. The
 // coefficients are spread across the rounding boundary in sixteenths of a
