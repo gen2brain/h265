@@ -443,6 +443,62 @@ func TestEncodeGrid(t *testing.T) {
 	}
 }
 
+func TestEncodeGridLongSide(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		want string
+	}{
+		{16384, 16, "hvc1"},
+		{17000, 64, "grid"},
+		{17, 16385, "grid"},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", tc.w, tc.h), func(t *testing.T) {
+			src := image.NewGray(image.Rect(0, 0, tc.w, tc.h))
+			for i := range src.Pix {
+				src.Pix[i] = byte(i)
+			}
+			data, err := encodeToBytes(src, EncodeOptions{Chroma: ChromaGray, Lossless: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			f, err := parse(memSource(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			it, err := f.primary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if it.typ != tc.want {
+				t.Errorf("primary is %q, want %q", it.typ, tc.want)
+			}
+			img, err := Decode(bytes.NewReader(data), Options{ToYCbCr: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if img.Bounds() != src.Bounds() {
+				t.Fatalf("bounds = %v, want %v", img.Bounds(), src.Bounds())
+			}
+			for _, p := range []image.Point{{}, {X: tc.w - 1, Y: tc.h - 1}} {
+				got := color.GrayModel.Convert(img.At(p.X, p.Y))
+				if got != src.At(p.X, p.Y) {
+					t.Errorf("at %v got %v, want %v", p, got, src.At(p.X, p.Y))
+				}
+			}
+		})
+	}
+}
+
+func TestMissingDecoderConfig(t *testing.T) {
+	var f heicFile
+	if err := f.add(encItem{typ: "hvc1"}, nil); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("missing parameter sets: got %v, want ErrInvalid", err)
+	}
+	if len(f.items) != 0 {
+		t.Fatal("added an hvc1 item without a decoder configuration")
+	}
+}
+
 // TestEncodeGridLarge codes a picture larger than any level admits, which
 // A.4.1 caps at hevc.MaxLumaSamples and the format answers with a grid.
 func TestEncodeGridLarge(t *testing.T) {
