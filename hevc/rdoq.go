@@ -1,5 +1,10 @@
 package hevc
 
+import (
+	"math"
+	"math/bits"
+)
+
 // Rate distortion optimised quantisation. Rounding a coefficient to the nearest
 // level is only right when bits are free; 8.6.3 leaves the encoder to weigh the
 // error a coarser level makes against the bits it saves, which is what this
@@ -23,12 +28,43 @@ func levelDist(qp int) int64 {
 
 // levelError is the squared error a level leaves, in the units rdCost weighs
 // against bits. A level of the quantiser is levelScale[qp%6] << (qp/6) over 64
-// in the picture, which is where the constant comes from; the shift by 15 keeps
-// the square inside 64 bits, and the 19 it is short is carried by the rate.
+// in the picture. Even after shifting, the weighted square for dropping a
+// large DC coefficient can exceed int64.
 func levelError(err int64, shift uint, dist int64) int64 {
 	e := err >> shift
+	if e < -math.MaxUint32 || e > math.MaxUint32 {
+		return math.MaxInt64
+	}
+	hi, lo := bits.Mul64(uint64(e)*uint64(e), uint64(dist))
+	if hi != 0 || lo > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(lo)
+}
 
-	return e * e * dist
+func levelCost(distortion, rate int64) int64 {
+	if distortion > math.MaxInt64-rate {
+		return math.MaxInt64
+	}
+	return distortion + rate
+}
+
+// A block sums up to 1024 non-negative costs. Keep the carry so that
+// removing terms while choosing the last coefficient is exact.
+type blockCost struct{ hi, lo uint64 }
+
+func (c blockCost) add(v int64) blockCost {
+	lo, carry := bits.Add64(c.lo, uint64(v), 0)
+	return blockCost{c.hi + carry, lo}
+}
+
+func (c blockCost) sub(v int64) blockCost {
+	lo, borrow := bits.Sub64(c.lo, uint64(v), 0)
+	return blockCost{c.hi - borrow, lo}
+}
+
+func (c blockCost) less(other blockCost) bool {
+	return c.hi < other.hi || c.hi == other.hi && c.lo < other.lo
 }
 
 // rdoqState carries what the level passes of 7.3.8.11 make the next coefficient
@@ -134,7 +170,7 @@ func (e *intraEncoder[P]) rdoq(coef, raw []int32, n, qp, cIdx, mode int) {
 	scale, qbits := quantScale(n, qp, e.bitDepth)
 
 	// Only the ratio of error to bits is weighed here, so both halves run at
-	// the eight bit scale, which is the one the squares fit inside.
+	// the eight bit scale.
 	dist := levelDist(qp - 6*(e.bitDepth-8))
 	shift := qbits - 15
 	lambda := e.lambdaBase << 19
@@ -226,7 +262,7 @@ func (e *intraEncoder[P]) rdoq(coef, raw []int32, n, qp, cIdx, mode int) {
 
 		// A sub-block whose levels cost more than the error of dropping them
 		// is dropped, which is a saving the flag itself pays for.
-		coded, dropped := int64(0), int64(0)
+		var coded, dropped blockCost
 		optional := i > 0 && i < lastSB
 
 		start := numSbCoeff - 1
@@ -245,12 +281,12 @@ func (e *intraEncoder[P]) rdoq(coef, raw []int32, n, qp, cIdx, mode int) {
 			zero := levelError(t, shift, dist)
 
 			best := int32(0)
-			chosen := zero + lambda*e.binBits(sig, 0)
 			sigBits := lambda * e.binBits(sig, 0)
+			chosen := levelCost(zero, sigBits)
 
 			for level := nearest; level >= max(1, nearest-1); level-- {
-				c := levelError(t-int64(level)<<qbits, shift, dist) +
-					lambda*(e.binBits(sig, 1)+e.levelBits(&st, level, cIdx))
+				c := levelCost(levelError(t-int64(level)<<qbits, shift, dist),
+					lambda*(e.binBits(sig, 1)+e.levelBits(&st, level, cIdx)))
 				if c < chosen {
 					best, chosen = level, c
 					sigBits = lambda * e.binBits(sig, 1)
@@ -261,8 +297,8 @@ func (e *intraEncoder[P]) rdoq(coef, raw []int32, n, qp, cIdx, mode int) {
 			costZero[scan] = zero
 			costSig[scan] = sigBits
 
-			dropped += zero
-			coded += chosen
+			dropped = dropped.add(zero)
+			coded = coded.add(chosen)
 
 			if best == 0 {
 				continue
@@ -286,7 +322,9 @@ func (e *intraEncoder[P]) rdoq(coef, raw []int32, n, qp, cIdx, mode int) {
 			ctx += 2
 		}
 
-		if dropped+lambda*e.binBits(ctx, 0) >= coded+lambda*e.binBits(ctx, 1) {
+		dropped = dropped.add(lambda * e.binBits(ctx, 0))
+		coded = coded.add(lambda * e.binBits(ctx, 1))
+		if !dropped.less(coded) {
 			continue
 		}
 
@@ -316,24 +354,24 @@ func (e *intraEncoder[P]) truncate(coef []int32, cost, costZero, costSig []int64
 		return (int(sb.y)<<2+int(pos.y))*n + int(sb.x)<<2 + int(pos.x)
 	}
 
-	base := int64(0)
+	var base blockCost
 	for scan := 0; scan <= last; scan++ {
-		base += cost[scan]
+		base = base.add(cost[scan])
 	}
 
-	best, bestLast := int64(1)<<62, last
+	best, bestLast := blockCost{hi: math.MaxUint64}, last
 
 	for scan := last; scan >= 0; scan-- {
 		idx := at(scan)
 
 		level := absLevel(coef[idx])
 		if level == 0 {
-			base -= costSig[scan]
+			base = base.sub(costSig[scan])
 
 			continue
 		}
 
-		if total := base - costSig[scan] + lambda*e.lastBits(idx, n, cIdx, scanIdx); total < best {
+		if total := base.sub(costSig[scan]).add(lambda * e.lastBits(idx, n, cIdx, scanIdx)); total.less(best) {
 			best, bestLast = total, scan
 		}
 
@@ -342,7 +380,7 @@ func (e *intraEncoder[P]) truncate(coef []int32, cost, costZero, costSig []int64
 			break
 		}
 
-		base += costZero[scan] - cost[scan]
+		base = base.sub(cost[scan]).add(costZero[scan])
 	}
 
 	for scan := bestLast + 1; scan <= last; scan++ {
