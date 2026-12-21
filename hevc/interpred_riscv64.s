@@ -1,4 +1,4 @@
-//go:build riscv64 && riscv64.rva23u64 && go1.26 && !noasm
+//go:build riscv64 && riscv64.rva23u64 && go1.26 && !noasm && !h265_noasm
 
 #include "textflag.h"
 

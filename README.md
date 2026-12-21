@@ -10,7 +10,8 @@ The decoder is byte-exact on the JCT-VC HEVC v1 conformance suite. What the enco
 held to libde265, FFmpeg and libheif sample for sample.
 
 SIMD support for amd64 (AVX2, AVX-512), arm64 (NEON) and riscv64 (RVV, with `GORISCV64=rva23u64`).
-Build with `-tags noasm` for pure Go everywhere.
+Build with `-tags noasm` for pure Go everywhere, or with `-tags h265_noasm` for pure Go in this
+module only, leaving the assembly of other modules in the same binary on.
 
 ### Decoding
 
