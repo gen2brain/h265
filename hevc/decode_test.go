@@ -1913,6 +1913,24 @@ func TestLossyMPMIgnoresAboveCTB(t *testing.T) {
 	}
 }
 
+func TestFitsPictureSize(t *testing.T) {
+	for _, tc := range []struct {
+		w, h int
+		want bool
+	}{
+		{0, 20, false},
+		{-1, 30, false},
+		{16384, 2176, true}, // exactly MaxLumaSamples
+		{16384, 2177, false},
+		{5969, 5969, false}, // only the padded size exceeds MaxLumaSamples
+		{16385, 16, false},
+	} {
+		if got := FitsPictureSize(tc.w, tc.h); got != tc.want {
+			t.Errorf("%dx%d: got %v, want %v", tc.w, tc.h, got, tc.want)
+		}
+	}
+}
+
 func TestEncoder(t *testing.T) {
 	enc, err := NewEncoder(EncoderOptions{Width: 16, Height: 16, QP: 34})
 	if err != nil {
@@ -1972,6 +1990,11 @@ func TestEncoder(t *testing.T) {
 	}
 	if _, err := NewEncoder(EncoderOptions{Width: 18, Height: 6}); err != nil {
 		t.Fatalf("size off the coding grid: %v", err)
+	}
+	for _, size := range [][2]int{{maxPicSize + 2, 16}, {16, maxPicSize + 2}} {
+		if _, err := NewEncoder(EncoderOptions{Width: size[0], Height: size[1]}); !errors.Is(err, ErrInvalidEncodeInput) {
+			t.Errorf("size %v: got %v, want ErrInvalidEncodeInput", size, err)
+		}
 	}
 	if _, err := NewEncoder(EncoderOptions{Width: 16, Height: 16, QP: 52}); !errors.Is(err, ErrInvalidEncodeInput) {
 		t.Fatalf("invalid QP: %v", err)

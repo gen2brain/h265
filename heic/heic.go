@@ -45,8 +45,8 @@ off. 4:4:4 and monochrome resolve any size and never need it.
 
 # Grids
 
-A picture larger than [hevc.MaxLumaSamples] has no level to be coded at, so it
-is written as a grid of items instead and reassembled on the way out.
+A picture exceeding the dimension or sample limits of [hevc.FitsPictureSize]
+is written as a grid of items and reassembled on the way out.
 [EncodeOptions.Tile] asks for one at any size.
 
 # Thumbnails

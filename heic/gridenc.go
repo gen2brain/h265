@@ -37,7 +37,9 @@ func (f *heicFile) picture(src *gridSource, base hevc.EncoderOptions, tile int) 
 	desc = append(desc, u32(uint32(f.size.Y))...)
 
 	f.grid, f.tile = true, tile
-	f.add(encItem{id: 1, typ: "grid", name: "grid", data: desc, ref: "dimg"}, nil)
+	if err := f.add(encItem{id: 1, typ: "grid", name: "grid", data: desc, ref: "dimg"}, nil); err != nil {
+		return err
+	}
 
 	base.Width, base.Height = tile, tile
 
@@ -51,8 +53,10 @@ func (f *heicFile) picture(src *gridSource, base hevc.EncoderOptions, tile int) 
 
 		id := uint16(2 + i)
 		f.items[0].to = append(f.items[0].to, id)
-		f.add(encItem{id: id, typ: "hvc1", name: "tile", hidden: true,
-			data: sample}, params)
+		if err := f.add(encItem{id: id, typ: "hvc1", name: "tile", hidden: true,
+			data: sample}, params); err != nil {
+			return err
+		}
 	}
 
 	if src.alpha == nil && src.alpha6 == nil {
@@ -71,9 +75,11 @@ func (f *heicFile) picture(src *gridSource, base hevc.EncoderOptions, tile int) 
 			return err
 		}
 
-		f.add(encItem{id: uint16(2 + rows*cols + i), typ: "hvc1", name: "alpha",
+		if err := f.add(encItem{id: uint16(2 + rows*cols + i), typ: "hvc1", name: "alpha",
 			hidden: true, mono: true, data: sample,
-			ref: "auxl", to: []uint16{uint16(2 + i)}}, params)
+			ref: "auxl", to: []uint16{uint16(2 + i)}}, params); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -88,7 +94,9 @@ func (f *heicFile) single(src *gridSource, base hevc.EncoderOptions) error {
 		return err
 	}
 
-	f.add(encItem{id: 1, typ: "hvc1", name: "image", data: sample}, params)
+	if err := f.add(encItem{id: 1, typ: "hvc1", name: "image", data: sample}, params); err != nil {
+		return err
+	}
 
 	if src.alpha == nil && src.alpha6 == nil {
 		return nil
@@ -104,10 +112,8 @@ func (f *heicFile) single(src *gridSource, base hevc.EncoderOptions) error {
 		return err
 	}
 
-	f.add(encItem{id: 2, typ: "hvc1", name: "alpha", hidden: true, mono: true,
+	return f.add(encItem{id: 2, typ: "hvc1", name: "alpha", hidden: true, mono: true,
 		data: sample, ref: "auxl", to: []uint16{1}}, params)
-
-	return nil
 }
 
 // tile cuts one tile out, repeating the edge where the grid reaches past it.

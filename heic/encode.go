@@ -111,6 +111,9 @@ func Encode(w io.Writer, img image.Image, opts ...EncodeOptions) error {
 
 	b := img.Bounds()
 	width, height := b.Dx(), b.Dy()
+	if width <= 0 || height <= 0 {
+		return ErrUnsupported
+	}
 	sw, sh := ratioSub(ratioOf(o.Chroma))
 	even := image.Rect(0, 0, roundUp(width, sw), roundUp(height, sh))
 
@@ -145,12 +148,12 @@ func Encode(w io.Writer, img image.Image, opts ...EncodeOptions) error {
 	stored := image.Point{X: even.Dx(), Y: even.Dy()}
 
 	tile := o.Tile
-	if tile == 0 && stored.X*stored.Y > hevc.MaxLumaSamples {
+	if tile == 0 && !hevc.FitsPictureSize(stored.X, stored.Y) {
 		tile = defaultTile
 	}
 
 	if tile != 0 && (tile%sw != 0 || tile%sh != 0 ||
-		tile*tile > hevc.MaxLumaSamples) {
+		!hevc.FitsPictureSize(tile, tile)) {
 		return ErrUnsupported
 	}
 
@@ -322,7 +325,7 @@ func (f *heicFile) pixiProp(mono bool) byte {
 
 // add appends an item with the properties its part calls for: a grid describes
 // the picture, a tile describes only itself, and a lone picture does both.
-func (f *heicFile) add(it encItem, params []hevc.NALUnit) {
+func (f *heicFile) add(it encItem, params []hevc.NALUnit) error {
 	tile := it.typ == "hvc1" && f.grid
 
 	switch {
@@ -334,7 +337,11 @@ func (f *heicFile) add(it encItem, params []hevc.NALUnit) {
 		it.assoc = []byte{f.sizeProp(&f.ispe, f.stored.X, f.stored.Y), f.pixiProp(it.mono)}
 	}
 
-	if config, err := marshalHvcC(params); err == nil {
+	if it.typ == "hvc1" {
+		config, err := marshalHvcC(params)
+		if err != nil {
+			return err
+		}
 		it.assoc = append(it.assoc, f.once(box("hvcC", config), true))
 	}
 
@@ -357,6 +364,7 @@ func (f *heicFile) add(it encItem, params []hevc.NALUnit) {
 	}
 
 	f.items = append(f.items, it)
+	return nil
 }
 
 // meta appends a metadata item, which describes the picture and carries no

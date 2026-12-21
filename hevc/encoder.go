@@ -14,6 +14,14 @@ var ErrInvalidEncodeInput = errors.New("hevc: invalid encode input")
 // with one splits it over a grid of items instead.
 const MaxLumaSamples = 35651584
 
+// FitsPictureSize reports whether one picture fits the codec's dimension
+// and sample limits after coding block padding. Chroma alignment is checked
+// separately by [NewEncoder].
+func FitsPictureSize(width, height int) bool {
+	return width > 0 && height > 0 && width <= maxPicSize && height <= maxPicSize &&
+		codedSize(width)*codedSize(height) <= MaxLumaSamples
+}
+
 // Frame is one picture in the [EncoderOptions.Chroma] sampling. StrideY and
 // StrideC are in samples and may exceed the width, so a frame can be a window
 // on a larger buffer. A monochrome frame leaves the chroma planes nil. Above
@@ -61,8 +69,8 @@ func (c ChromaFormat) sub() (int, int) {
 }
 
 // EncoderOptions configures an [Encoder]. Width and Height must be non-zero, a
-// multiple of what Chroma resolves, and no more than [MaxLumaSamples] between
-// them; anything the coding tree cannot fill is padded away behind a
+// multiple of what Chroma resolves, and satisfy [FitsPictureSize].
+// Anything the coding tree cannot fill is padded away behind a
 // conformance window. QP runs from 1 through 51 and selects 26 when left at
 // zero; Lossless codes the samples as PCM instead and ignores QP.
 type EncoderOptions struct {
@@ -126,12 +134,8 @@ func NewEncoder(opts EncoderOptions) (*Encoder, error) {
 
 	sw, sh := opts.Chroma.sub()
 
-	if opts.Width <= 0 || opts.Height <= 0 || opts.Width%sw != 0 || opts.Height%sh != 0 ||
+	if !FitsPictureSize(opts.Width, opts.Height) || opts.Width%sw != 0 || opts.Height%sh != 0 ||
 		opts.QP < 0 || opts.QP > 51 {
-		return nil, ErrInvalidEncodeInput
-	}
-
-	if codedSize(opts.Width)*codedSize(opts.Height) > MaxLumaSamples {
 		return nil, ErrInvalidEncodeInput
 	}
 
