@@ -67,9 +67,13 @@ func TestEncodeFlatExtremes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := color.NRGBAModel.Convert(img.At(16, 16)).(color.NRGBA)
-		if got != (color.NRGBA{v, v, v, 255}) {
-			t.Errorf("flat %d encoded as %v", v, got)
+		for y := range 32 {
+			for x := range 32 {
+				got := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				if got != (color.NRGBA{v, v, v, 255}) {
+					t.Fatalf("flat %d encoded as %v at %d,%d", v, got, x, y)
+				}
+			}
 		}
 	}
 }

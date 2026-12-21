@@ -28,17 +28,18 @@ func levelDist(qp int) int64 {
 
 // levelError is the squared error a level leaves, in the units rdCost weighs
 // against bits. A level of the quantiser is levelScale[qp%6] << (qp/6) over 64
-// in the picture. Even after shifting, the weighted square for dropping a
-// large DC coefficient can exceed int64.
+// in the picture.
 func levelError(err int64, shift uint, dist int64) int64 {
 	e := err >> shift
 	if e < -math.MaxUint32 || e > math.MaxUint32 {
 		return math.MaxInt64
 	}
+
 	hi, lo := bits.Mul64(uint64(e)*uint64(e), uint64(dist))
 	if hi != 0 || lo > math.MaxInt64 {
 		return math.MaxInt64
 	}
+
 	return int64(lo)
 }
 
@@ -46,20 +47,22 @@ func levelCost(distortion, rate int64) int64 {
 	if distortion > math.MaxInt64-rate {
 		return math.MaxInt64
 	}
+
 	return distortion + rate
 }
 
-// A block sums up to 1024 non-negative costs. Keep the carry so that
-// removing terms while choosing the last coefficient is exact.
+// blockCost sums the costs of a block, which together pass 64 bits.
 type blockCost struct{ hi, lo uint64 }
 
 func (c blockCost) add(v int64) blockCost {
 	lo, carry := bits.Add64(c.lo, uint64(v), 0)
+
 	return blockCost{c.hi + carry, lo}
 }
 
 func (c blockCost) sub(v int64) blockCost {
 	lo, borrow := bits.Sub64(c.lo, uint64(v), 0)
+
 	return blockCost{c.hi - borrow, lo}
 }
 
@@ -170,7 +173,7 @@ func (e *intraEncoder[P]) rdoq(coef, raw []int32, n, qp, cIdx, mode int) {
 	scale, qbits := quantScale(n, qp, e.bitDepth)
 
 	// Only the ratio of error to bits is weighed here, so both halves run at
-	// the eight bit scale.
+	// the eight bit scale, which is the one the squares fit inside.
 	dist := levelDist(qp - 6*(e.bitDepth-8))
 	shift := qbits - 15
 	lambda := e.lambdaBase << 19

@@ -114,6 +114,7 @@ func Encode(w io.Writer, img image.Image, opts ...EncodeOptions) error {
 	if width <= 0 || height <= 0 {
 		return ErrUnsupported
 	}
+
 	sw, sh := ratioSub(ratioOf(o.Chroma))
 	even := image.Rect(0, 0, roundUp(width, sw), roundUp(height, sh))
 
@@ -364,6 +365,7 @@ func (f *heicFile) add(it encItem, params []hevc.NALUnit) error {
 	}
 
 	f.items = append(f.items, it)
+
 	return nil
 }
 

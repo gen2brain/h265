@@ -538,8 +538,30 @@ func TestRDOQFlatBlock(t *testing.T) {
 	}
 }
 
-// Dropping the last coefficient saves 11 even when the sum crosses the
-// signed cost limit. The earlier coefficients are too large to drop.
+func TestEncodeFlat(t *testing.T) {
+	chroma := make([]uint8, 32*32)
+	for i := range chroma {
+		chroma[i] = 128
+	}
+
+	for _, c := range []struct{ qp, tolerance int }{{1, 0}, {26, 0}, {51, 8}} {
+		for v := range 256 {
+			y := bytes.Repeat([]byte{uint8(v)}, 64*64)
+
+			var e intraEncoder[uint8]
+			if _, err := e.slice(y, chroma, slices.Clone(chroma), 64, 64, c.qp); err != nil {
+				t.Fatal(err)
+			}
+
+			for i, got := range e.recon[0][:64*64] {
+				if d := int(got) - v; d < -c.tolerance || d > c.tolerance {
+					t.Fatalf("QP %d: flat %d reconstructed as %d at %d", c.qp, v, got, i)
+				}
+			}
+		}
+	}
+}
+
 func TestRDOQTruncateLargeCosts(t *testing.T) {
 	var e intraEncoder[uint8]
 	for _, costs := range [][]int64{

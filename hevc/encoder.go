@@ -14,9 +14,8 @@ var ErrInvalidEncodeInput = errors.New("hevc: invalid encode input")
 // with one splits it over a grid of items instead.
 const MaxLumaSamples = 35651584
 
-// FitsPictureSize reports whether one picture fits the codec's dimension
-// and sample limits after coding block padding. Chroma alignment is checked
-// separately by [NewEncoder].
+// FitsPictureSize reports whether a picture of this size can be coded as one,
+// with each side and the padded sample count inside what a level admits.
 func FitsPictureSize(width, height int) bool {
 	return width > 0 && height > 0 && width <= maxPicSize && height <= maxPicSize &&
 		codedSize(width)*codedSize(height) <= MaxLumaSamples
