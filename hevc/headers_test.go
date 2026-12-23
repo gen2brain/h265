@@ -680,3 +680,43 @@ func TestWriteParameterSets(t *testing.T) {
 		t.Fatalf("no deblocking PPS = %+v", p)
 	}
 }
+
+// An SPS from a phone HEIC still: every syntax element is present, but the
+// encoder left a non-payload bit before rbsp_stop_one_bit.
+var phoneSPSWithTrailingBits = []byte{
+	0x42, 0x01, 0x01, 0x03, 0x70, 0x00, 0x00, 0x03,
+	0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x03,
+	0x00, 0x96, 0xa0, 0x02, 0x94, 0x80, 0x1b, 0x85,
+	0x96, 0xea, 0x49, 0x14, 0xaf, 0x01, 0x00, 0x10,
+}
+
+func TestParameterSetTrailingBitsIgnored(t *testing.T) {
+	nal, ok := ParseNAL(phoneSPSWithTrailingBits)
+	if !ok || nal.Type != NALSPS {
+		t.Fatal("parse phone SPS NAL")
+	}
+
+	var d Decoder
+	if _, err := d.DecodeNAL(nal); err != nil {
+		t.Fatalf("phone SPS with trailing bits rejected: %v", err)
+	}
+
+	chroma, lumaDepth, chromaDepth, ok := SPSFormat(nal.RBSP)
+	if !ok || chroma != 1 || lumaDepth != 8 || chromaDepth != 8 {
+		t.Fatalf("SPS format = %d %d/%d %t", chroma, lumaDepth, chromaDepth, ok)
+	}
+}
+
+func TestParameterSetOverreadRejected(t *testing.T) {
+	nal, ok := ParseNAL(phoneSPSWithTrailingBits)
+	if !ok {
+		t.Fatal("parse phone SPS NAL")
+	}
+
+	nal.RBSP = nal.RBSP[:len(nal.RBSP)/2]
+
+	var d Decoder
+	if _, err := d.DecodeNAL(nal); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("truncated SPS: got %v, want ErrInvalid", err)
+	}
+}

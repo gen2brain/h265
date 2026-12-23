@@ -486,21 +486,21 @@ func parseVPS(rbsp []byte) (*vps, error) {
 		}
 	}
 
-	extension := c.bit() != 0
+	c.bit() // vps_extension_flag; extension data is not parsed
 
-	if err := checkTrailing(&c, extension); err != nil {
+	if err := checkTrailing(&c); err != nil {
 		return nil, err
 	}
 
 	return v, nil
 }
 
-func checkTrailing(c *getBits, extension bool) error {
+// checkTrailing rejects a parameter set whose syntax ran past the end of its
+// RBSP. Bits left between the last syntax element and rbsp_trailing_bits are
+// ignored, as FFmpeg does: some camera encoders emit them in otherwise valid
+// VPS/SPS/PPS units, and every syntax element has already been read.
+func checkTrailing(c *getBits) error {
 	if c.err {
-		return ErrInvalid
-	}
-
-	if !extension && c.moreRBSPData() {
 		return ErrInvalid
 	}
 
@@ -718,14 +718,12 @@ func parseSPS(rbsp []byte) (*sps, error) {
 		}
 	}
 
-	unparsed := false
-
 	if c.bit() != 0 {
 		rangeExtension := c.bit() != 0
 		multilayerExtension := c.bit() != 0
 		extension3D := c.bit() != 0
 		sccExtension := c.bit() != 0
-		unparsed = c.bits(4) != 0
+		c.bits(4) // sps_extension_4bits; extension data is not parsed
 
 		if rangeExtension {
 			s.transformSkipRotation = c.bit() != 0
@@ -751,7 +749,7 @@ func parseSPS(rbsp []byte) (*sps, error) {
 		}
 	}
 
-	if err := checkTrailing(&c, unparsed); err != nil {
+	if err := checkTrailing(&c); err != nil {
 		return nil, err
 	}
 
@@ -865,14 +863,12 @@ func parsePPS(rbsp []byte) (*pps, error) {
 	p.log2ParallelMergeLevel = c.ue() + 2
 	p.sliceHeaderExtensionPresen = c.bit() != 0
 
-	unparsed := false
-
 	if c.bit() != 0 {
 		rangeExtension := c.bit() != 0
 		multilayerExtension := c.bit() != 0
 		extension3D := c.bit() != 0
 		sccExtension := c.bit() != 0
-		unparsed = c.bits(4) != 0
+		c.bits(4) // pps_extension_4bits; extension data is not parsed
 
 		if rangeExtension {
 			if p.transformSkipEnabled {
@@ -910,7 +906,7 @@ func parsePPS(rbsp []byte) (*pps, error) {
 		}
 	}
 
-	if err := checkTrailing(&c, unparsed); err != nil {
+	if err := checkTrailing(&c); err != nil {
 		return nil, err
 	}
 
