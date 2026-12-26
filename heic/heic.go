@@ -600,19 +600,9 @@ func (f *file) decodeItemImage(it *item, o Options) (image.Image, ColorInfo, err
 
 	ci := f.colorInfo(it, pic)
 
-	img, err := toImage(pic, alpha, ci, o.ToYCbCr)
-	if err != nil {
-		return nil, ci, err
-	}
+	img, err := f.toImage(it, pic, alpha, ci, o, clapped)
 
-	if o.AutoRotate {
-		img, err = f.transform(it, img, clapped)
-		if err != nil {
-			return nil, ci, err
-		}
-	}
-
-	return img, ci, nil
+	return img, ci, err
 }
 
 // Decode reads a HEIC image as *image.NRGBA, or *image.NRGBA64 above 8 bits,
