@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"image"
 	"testing"
+
+	"github.com/gen2brain/h265/hevc"
 )
 
 // transformed parses data and gives its primary item more properties.
@@ -157,6 +159,41 @@ func TestDecodeTransforms(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestDecodeFlatGrid decodes a row of tiles that are taller than the picture,
+// which bounds what is held of them.
+func TestDecodeFlatGrid(t *testing.T) {
+	for _, height := range []int{1, 2, 15, 16, 63} {
+		src := gridSourceImage(300, height)
+		for i := range src.Rect.Dx() * src.Rect.Dy() {
+			src.Pix[4*i+3] = 0xff
+		}
+
+		data, err := encodeToBytes(src, EncodeOptions{Tile: 128})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for angle := range uint8(2) {
+			turn := property{typ: "irot", angle: angle}
+			want, bounds := decodeReference(t, transformed(t, data, turn))
+
+			img, _, err := transformed(t, data, turn).decodeStill(Options{AutoRotate: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if img.Bounds().Size() != bounds || !bytes.Equal(pixOf(t, img), want) {
+				t.Errorf("height %d, irot %d: picture differs", height, angle)
+			}
+		}
+	}
+
+	b := &bands{g: gridInfo{rows: 1, cols: 3, w: 300, h: 15}, tileH: 128, open: map[int]*band{}}
+	if h := b.at(0, &hevc.Picture{ChromaFormat: 1, BitDepth: 8}).pic.Height; h > 15+bandLead {
+		t.Errorf("the band has %d rows for a picture of 15", h)
 	}
 }
 

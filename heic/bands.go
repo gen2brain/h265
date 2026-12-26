@@ -113,7 +113,8 @@ func (b *bands) at(row int, p *hevc.Picture) *band {
 	if n := len(b.free); n != 0 {
 		at.pic, b.free = b.free[n-1], b.free[:n-1]
 	} else {
-		at.pic = newGrid(p, gridInfo{w: b.g.w, h: bandLead + b.tileH})
+		// The tiles of a single row may be much taller than the picture.
+		at.pic = newGrid(p, gridInfo{w: b.g.w, h: bandLead + min(b.tileH, b.g.h)})
 	}
 
 	b.open[row] = at
