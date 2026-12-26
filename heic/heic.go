@@ -573,6 +573,10 @@ func (f *file) decodeStill(o Options) (image.Image, ColorInfo, error) {
 // decodeItemImage decodes one image item, its alpha, and any grid it derives
 // from, and converts the result.
 func (f *file) decodeItemImage(it *item, o Options) (image.Image, ColorInfo, error) {
+	if f.banded(it, o) {
+		return f.decodeBands(it, o)
+	}
+
 	pic, err := f.decodeImage(it)
 	if err != nil {
 		return nil, ColorInfo{}, err
