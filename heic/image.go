@@ -98,16 +98,6 @@ func (f *file) colr(it *item) (*colorInfo, []byte) {
 	return nclx, icc
 }
 
-// aliasesPicture reports whether img shares memory with the decoded planes.
-func aliasesPicture(img image.Image) bool {
-	switch img.(type) {
-	case *image.YCbCr, *image.NYCbCrA, *image.Gray:
-		return true
-	}
-
-	return false
-}
-
 // planar wraps the decoded planes without converting them, which is what the
 // bitstream already holds.
 func planar(pic, alpha *hevc.Picture) (image.Image, bool) {
@@ -161,13 +151,16 @@ func planar(pic, alpha *hevc.Picture) (image.Image, bool) {
 	return &image.NYCbCrA{YCbCr: yc, A: ay.p8, AStride: ay.stride}, true
 }
 
-func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, error) {
-	if ycbcr {
-		if img, ok := planar(pic, alpha); ok {
-			return img, nil
-		}
-	}
+// rowConverter converts pictures of one format and width to RGB.
+type rowConverter struct {
+	cs, as    *colorState
+	outDepth  int
+	rgb, aRow []uint16
+	pix       []uint8
+}
 
+// newRowConverter takes the format from pic and alpha and leaves their planes.
+func newRowConverter(pic, alpha *hevc.Picture, ci ColorInfo) (*rowConverter, error) {
 	outDepth := 8
 	if pic.BitDepth > 8 {
 		outDepth = 16
@@ -178,13 +171,7 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 		return nil, ErrUnsupported
 	}
 
-	y, cb, cr := views(pic)
-	if !y.valid() {
-		return nil, ErrInvalid
-	}
-
-	w, h := y.w, y.h
-	rect := image.Rect(0, 0, w, h)
+	w := pic.CropW
 
 	cs.prepare(w)
 
@@ -198,16 +185,10 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 		}
 	}
 
-	var (
-		as *colorState
-		av planeView
-	)
+	var as *colorState
 
 	if alpha != nil {
-		// An auxiliary alpha image carries its values in the luma channel, so
-		// chroma planes are padding whatever the file codes them as.
-		av, _, _ = views(alpha)
-		if av.w != w || av.h != h {
+		if alpha.CropW != w || alpha.CropH != pic.CropH {
 			return nil, ErrUnsupported
 		}
 
@@ -224,8 +205,31 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 		}
 	}
 
-	if outDepth == 8 {
-		dst := image.NewNRGBA(rect)
+	return &rowConverter{cs: cs, as: as, outDepth: outDepth, rgb: rgb, aRow: aRow}, nil
+}
+
+// convert returns the pixels of pic, which last until the next call.
+func (c *rowConverter) convert(pic, alpha *hevc.Picture) []uint8 {
+	cs, as, rgb, aRow := c.cs, c.as, c.rgb, c.aRow
+
+	y, cb, cr := views(pic)
+	w, h := y.w, y.h
+	size := c.outDepth / 2
+
+	if n := w * h * size; cap(c.pix) < n {
+		c.pix = make([]uint8, n)
+	}
+
+	var av planeView
+
+	if as != nil {
+		// An auxiliary alpha image carries its values in the luma channel, so
+		// chroma planes are padding whatever the file codes them as.
+		av, _, _ = views(alpha)
+	}
+
+	if c.outDepth == 8 {
+		dst := &image.NRGBA{Pix: c.pix, Stride: w * size}
 
 		if cs.row != nil {
 			ab := make([]uint8, w)
@@ -247,7 +251,7 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 					u0, u1, v0, v1, ab, w, &cs.consts)
 			}
 
-			return dst, nil
+			return dst.Pix
 		}
 
 		for row := range h {
@@ -267,10 +271,10 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 			}
 		}
 
-		return dst, nil
+		return dst.Pix
 	}
 
-	dst := image.NewNRGBA64(rect)
+	dst := &image.NRGBA64{Pix: c.pix, Stride: w * size}
 
 	if cs.row16 != nil {
 		for row := range h {
@@ -283,7 +287,7 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 				u0, u1, v0, v1, aRow, w, &cs.consts)
 		}
 
-		return dst, nil
+		return dst.Pix
 	}
 
 	for row := range h {
@@ -309,5 +313,5 @@ func toImage(pic, alpha *hevc.Picture, ci ColorInfo, ycbcr bool) (image.Image, e
 		}
 	}
 
-	return dst, nil
+	return dst.Pix
 }

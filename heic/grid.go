@@ -67,6 +67,11 @@ func (f *file) decodeImage(it *item) (*hevc.Picture, error) {
 		return f.decodeItem(dec.use(f.workers(0)), it)
 	}
 
+	return f.decodeGrid(it, nil)
+}
+
+// decodeGrid stitches the tiles of a grid, or hands them to the bands.
+func (f *file) decodeGrid(it *item, b *bands) (*hevc.Picture, error) {
 	g, tiles, err := f.gridOf(it)
 	if err != nil {
 		return nil, err
@@ -76,11 +81,12 @@ func (f *file) decodeImage(it *item) (*hevc.Picture, error) {
 		return nil, ErrUnsupported
 	}
 
-	return f.decodeTiles(g, tiles)
+	return f.decodeTiles(g, tiles, b)
 }
 
-// decodeTiles decodes the tiles and copies each into its place in the output.
-func (f *file) decodeTiles(g gridInfo, tiles []uint32) (*hevc.Picture, error) {
+// decodeTiles decodes the tiles and copies each into its place in the output,
+// or into the bands when it is given them.
+func (f *file) decodeTiles(g gridInfo, tiles []uint32, b *bands) (*hevc.Picture, error) {
 	if len(tiles) == 0 {
 		return nil, ErrInvalid
 	}
@@ -93,6 +99,14 @@ func (f *file) decodeTiles(g gridInfo, tiles []uint32) (*hevc.Picture, error) {
 		fail   atomic.Pointer[error]
 		wg     sync.WaitGroup
 	)
+
+	place := func(p *hevc.Picture, i int) {
+		if b != nil {
+			b.place(p, i)
+		} else {
+			blit(out, p, g, i, tw, th, 0)
+		}
+	}
 
 	setErr := func(err error) { fail.CompareAndSwap(nil, &err) }
 
@@ -142,7 +156,7 @@ func (f *file) decodeTiles(g gridInfo, tiles []uint32) (*hevc.Picture, error) {
 					return
 				}
 
-				blit(out, p, g, i, tw, th)
+				place(p, i)
 				p.Release()
 			}
 		}()
@@ -173,9 +187,15 @@ func (f *file) decodeTiles(g gridInfo, tiles []uint32) (*hevc.Picture, error) {
 			return
 		}
 
-		out = newGrid(p, g)
+		if b == nil {
+			out = newGrid(p, g)
+		} else if out, err = b.begin(p, g); err != nil {
+			setErr(err)
 
-		blit(out, p, g, 0, tw, th)
+			return
+		}
+
+		place(p, 0)
 	}()
 
 	for fail.Load() == nil {
@@ -199,7 +219,7 @@ func (f *file) decodeTiles(g gridInfo, tiles []uint32) (*hevc.Picture, error) {
 			break
 		}
 
-		blit(out, p, g, i, tw, th)
+		place(p, i)
 		p.Release()
 	}
 
@@ -275,15 +295,16 @@ func subsampling(chromaFormat int) (int, int) {
 	return 1, 1
 }
 
-// blit copies tile i of the grid into its place in out.
-func blit(out, p *hevc.Picture, g gridInfo, i, tw, th int) {
+// blit copies tile i of the grid into its place in out, which begins at row
+// top of it.
+func blit(out, p *hevc.Picture, g gridInfo, i, tw, th, top int) {
 	sw, sh := subsampling(out.ChromaFormat)
 	row, col := i/g.cols, i%g.cols
 
 	for pl := range 3 {
-		sx, sy := col*tw, row*th
+		sx, sy := col*tw, row*th-top
 		cw, ch := tw, th
-		ow, oh := g.w, g.h
+		ow, oh := out.Width, out.Height
 		ss, ds := p.StrideY, out.StrideY
 		sox, soy := p.CropX, p.CropY
 
@@ -362,5 +383,5 @@ func (f *file) gridAlpha(it *item) (*hevc.Picture, error) {
 		alpha[i] = a.id
 	}
 
-	return f.decodeTiles(g, alpha)
+	return f.decodeTiles(g, alpha, nil)
 }

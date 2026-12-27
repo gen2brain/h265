@@ -249,8 +249,13 @@ func parse(src *source) (*file, error) {
 
 // srcFor addresses the file by range when the reader allows it, so only the
 // items a decode reaches are read. Anything else is buffered whole, which is
-// what image.Decode leaves us with: it hands the decoder a bufio.Reader.
+// what image.Decode leaves us with: it hands the decoder a bufio.Reader. A
+// bytes.Buffer holds the file already, and is used as it is.
 func srcFor(r io.Reader) (*source, error) {
+	if b, ok := r.(*bytes.Buffer); ok {
+		return memSource(b.Next(b.Len())), nil
+	}
+
 	ra, raOK := r.(io.ReaderAt)
 	sk, skOK := r.(io.Seeker)
 
@@ -573,6 +578,10 @@ func (f *file) decodeStill(o Options) (image.Image, ColorInfo, error) {
 // decodeItemImage decodes one image item, its alpha, and any grid it derives
 // from, and converts the result.
 func (f *file) decodeItemImage(it *item, o Options) (image.Image, ColorInfo, error) {
+	if f.banded(it, o) {
+		return f.decodeBands(it, o)
+	}
+
 	pic, err := f.decodeImage(it)
 	if err != nil {
 		return nil, ColorInfo{}, err
@@ -600,19 +609,9 @@ func (f *file) decodeItemImage(it *item, o Options) (image.Image, ColorInfo, err
 
 	ci := f.colorInfo(it, pic)
 
-	img, err := toImage(pic, alpha, ci, o.ToYCbCr)
-	if err != nil {
-		return nil, ci, err
-	}
+	img, err := f.toImage(it, pic, alpha, ci, o, clapped)
 
-	if o.AutoRotate {
-		img, err = f.transform(it, img, clapped)
-		if err != nil {
-			return nil, ci, err
-		}
-	}
-
-	return img, ci, nil
+	return img, ci, err
 }
 
 // Decode reads a HEIC image as *image.NRGBA, or *image.NRGBA64 above 8 bits,

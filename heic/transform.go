@@ -1,105 +1,49 @@
 package heic
 
-import "image"
+import (
+	"image"
 
-type raw struct {
-	pix    []byte
-	stride int
-	w, h   int
-	psize  int
+	"github.com/gen2brain/h265/hevc"
+)
+
+// layout is where a decoded picture goes in the image returned: the part of it
+// that is kept, the size of the image, and there the position of the first
+// pixel kept with the steps along the picture's rows and columns.
+type layout struct {
+	crop                 image.Rectangle
+	w, h                 int
+	origin, stepX, stepY image.Point
+	// transforms reports an item that asks for one, if only to no effect.
+	transforms bool
 }
 
-func toRaw(img image.Image) (*raw, bool) {
-	switch m := img.(type) {
-	case *image.NRGBA:
-		return &raw{m.Pix, m.Stride, m.Rect.Dx(), m.Rect.Dy(), 4}, true
-	case *image.NRGBA64:
-		return &raw{m.Pix, m.Stride, m.Rect.Dx(), m.Rect.Dy(), 8}, true
+func newLayout(w, h int) layout {
+	return layout{
+		crop: image.Rect(0, 0, w, h), w: w, h: h,
+		stepX: image.Pt(1, 0), stepY: image.Pt(0, 1),
 	}
-
-	return nil, false
-}
-
-func (r *raw) toImage() image.Image {
-	rect := image.Rect(0, 0, r.w, r.h)
-	if r.psize == 4 {
-		return &image.NRGBA{Pix: r.pix, Stride: r.stride, Rect: rect}
-	}
-
-	return &image.NRGBA64{Pix: r.pix, Stride: r.stride, Rect: rect}
-}
-
-func (r *raw) alloc(w, h int) *raw {
-	return &raw{pix: make([]byte, w*h*r.psize), stride: w * r.psize, w: w, h: h, psize: r.psize}
-}
-
-func (r *raw) at(x, y int) []byte {
-	o := y*r.stride + x*r.psize
-
-	return r.pix[o : o+r.psize]
-}
-
-func (r *raw) crop(x, y, w, h int) *raw {
-	out := r.alloc(w, h)
-	for j := range h {
-		copy(out.pix[j*out.stride:][:w*r.psize], r.at(x, y+j)[:w*r.psize])
-	}
-
-	return out
 }
 
 // rotate turns the image anti-clockwise by angle quarter turns.
-func (r *raw) rotate(angle int) *raw {
-	if angle == 0 {
-		return r
+func (l *layout) rotate(angle int) {
+	for range angle {
+		l.origin = image.Pt(l.origin.Y, l.w-1-l.origin.X)
+		l.stepX = image.Pt(l.stepX.Y, -l.stepX.X)
+		l.stepY = image.Pt(l.stepY.Y, -l.stepY.X)
+		l.w, l.h = l.h, l.w
 	}
-	w, h := r.w, r.h
-	if angle&1 != 0 {
-		w, h = h, w
-	}
-	out := r.alloc(w, h)
-
-	for j := range r.h {
-		for i := range r.w {
-			var dx, dy int
-			switch angle {
-			case 1:
-				dx, dy = j, r.w-1-i
-			case 2:
-				dx, dy = r.w-1-i, r.h-1-j
-			default:
-				dx, dy = r.h-1-j, i
-			}
-			copy(out.at(dx, dy), r.at(i, j))
-		}
-	}
-
-	return out
 }
 
-func (r *raw) mirror(axis int) *raw {
+func (l *layout) mirror(axis int) {
 	if axis == 0 {
-		for y := range r.h / 2 {
-			a := r.pix[y*r.stride:][:r.w*r.psize]
-			b := r.pix[(r.h-1-y)*r.stride:][:r.w*r.psize]
-			for i := range a {
-				a[i], b[i] = b[i], a[i]
-			}
-		}
+		l.origin.Y = l.h - 1 - l.origin.Y
+		l.stepX.Y, l.stepY.Y = -l.stepX.Y, -l.stepY.Y
 
-		return r
+		return
 	}
 
-	for y := range r.h {
-		for x := range r.w / 2 {
-			a, b := r.at(x, y), r.at(r.w-1-x, y)
-			for i := range a {
-				a[i], b[i] = b[i], a[i]
-			}
-		}
-	}
-
-	return r
+	l.origin.X = l.w - 1 - l.origin.X
+	l.stepX.X, l.stepY.X = -l.stepX.X, -l.stepY.X
 }
 
 // cropRect derives the clean aperture rectangle, in fractions throughout.
@@ -135,9 +79,16 @@ func cropRect(clap *[8]uint32, w, h int) (int, int, int, int, bool) {
 	return int(x), int(y), int(clapW), int(clapH), true
 }
 
-// transform applies the clap, irot and imir properties in that order, per
-// MIAF 7.3.6.7, skipping an aperture already applied by clip.
-func (f *file) transform(it *item, img image.Image, clapped bool) (image.Image, error) {
+// layout applies the clap, irot and imir properties of an item to its picture
+// in that order, per MIAF 7.3.6.7, skipping an aperture already applied by
+// clip. Without AutoRotate, or an item, the picture stays as it is.
+func (f *file) layout(it *item, pic *hevc.Picture, o Options, clapped bool) (layout, error) {
+	l := newLayout(pic.CropW, pic.CropH)
+
+	if !o.AutoRotate || it == nil {
+		return l, nil
+	}
+
 	clap := f.meta.prop(it, "clap")
 	if clapped {
 		clap = nil
@@ -146,34 +97,26 @@ func (f *file) transform(it *item, img image.Image, clapped bool) (image.Image, 
 	irot := f.meta.prop(it, "irot")
 	imir := f.meta.prop(it, "imir")
 
-	if clap == nil && irot == nil && imir == nil {
-		return img, nil
-	}
-
-	if aliasesPicture(img) {
-		return nil, ErrUnsupported
-	}
-
-	r, ok := toRaw(img)
-	if !ok {
-		return nil, ErrUnsupported
-	}
+	l.transforms = clap != nil || irot != nil || imir != nil
 
 	if clap != nil {
-		x, y, w, h, ok := cropRect(&clap.clap, r.w, r.h)
+		x, y, cw, ch, ok := cropRect(&clap.clap, l.w, l.h)
 		if !ok {
-			return nil, ErrInvalid
+			return l, ErrInvalid
 		}
-		if x != 0 || y != 0 || w != r.w || h != r.h {
-			r = r.crop(x, y, w, h)
-		}
-	}
-	if irot != nil {
-		r = r.rotate(int(irot.angle))
-	}
-	if imir != nil {
-		r = r.mirror(int(imir.axis))
+
+		l = newLayout(cw, ch)
+		l.crop = image.Rect(x, y, x+cw, y+ch)
+		l.transforms = true
 	}
 
-	return r.toImage(), nil
+	if irot != nil {
+		l.rotate(int(irot.angle))
+	}
+
+	if imir != nil {
+		l.mirror(int(imir.axis))
+	}
+
+	return l, nil
 }

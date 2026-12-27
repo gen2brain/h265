@@ -424,6 +424,7 @@ func (f *file) decodeSequence(o Options, want int) (*HEIC, error) {
 		first = colors[0]
 	}
 
+	it, _ := f.primary()
 	out := &HEIC{LoopCount: t.loopCount(), Color: f.sequenceColor(first)}
 
 	for i, pic := range colors {
@@ -432,7 +433,7 @@ func (f *file) decodeSequence(o Options, want int) (*HEIC, error) {
 			alpha = alphas[i]
 		}
 
-		img, err := toImage(pic, alpha, out.Color, o.ToYCbCr)
+		img, err := f.toImage(it, pic, alpha, out.Color, o, false)
 		if err != nil {
 			return nil, err
 		}
@@ -440,14 +441,6 @@ func (f *file) decodeSequence(o Options, want int) (*HEIC, error) {
 		colors[i] = nil
 		if alpha != nil {
 			alphas[i] = nil
-		}
-
-		if o.AutoRotate && f.meta != nil {
-			if it, err := f.primary(); err == nil {
-				if img, err = f.transform(it, img, false); err != nil {
-					return nil, err
-				}
-			}
 		}
 
 		out.Image = append(out.Image, img)

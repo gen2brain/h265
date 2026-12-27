@@ -977,6 +977,84 @@ func encodeSAO(t *testing.T, y, cb, cr []uint8, width, height, qp int,
 	return saoResult{err: sse, used: enc.intra.saoOn}
 }
 
+// TestSAORowsApart codes a picture whose rows of coding tree blocks take the
+// offsets in turns, so that the filter comes to a row with the one above left
+// alone, and has to read the line above it afresh.
+func TestSAORowsApart(t *testing.T) {
+	const width, ctb = 128, 64
+
+	rows := []bool{true, false, true, true, false, false, true}
+	height := ctb * len(rows)
+
+	r := rand.New(rand.NewPCG(1, 0))
+	y, cb, cr := lossyPlanes(r, width, height, 3, 1, 1)
+
+	for i, on := range rows {
+		if on {
+			continue
+		}
+
+		for _, plane := range [][]uint8{y, cb, cr} {
+			row := plane[i*ctb*width : (i+1)*ctb*width]
+			for j := range row {
+				row[j] = 224
+				// The halves are far apart, or an older line would do as well.
+				if j >= len(row)/2 {
+					row[j] = 16
+				}
+			}
+		}
+	}
+
+	enc, err := NewEncoder(EncoderOptions{Width: width, Height: height, QP: 26, Chroma: Chroma444, SAO: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nals, err := enc.Encode(Frame{Y: y, Cb: cb, Cr: cr, StrideY: width, StrideC: width})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i, on := range rows {
+		for _, p := range enc.intra.sao[2*i : 2*i+2] {
+			// Every class but the first compares against the line above.
+			if up := p[0].typeIdx == saoEdge && p[0].class != 0; up != on {
+				t.Fatalf("row %d of the luma: type %d, class %d", i, p[0].typeIdx, p[0].class)
+			}
+		}
+	}
+
+	var (
+		d    Decoder
+		pics []*Picture
+	)
+
+	for _, nal := range nals {
+		out, err := d.DecodeNAL(nal)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		pics = append(pics, out...)
+	}
+
+	pics = append(pics, d.Flush()...)
+
+	if len(pics) != 1 {
+		t.Fatalf("pictures = %d", len(pics))
+	}
+
+	want := slices.Concat(enc.intra.recon[0], enc.intra.recon[1], enc.intra.recon[2])
+	for i, got := range planarYUV(pics[0]) {
+		if got != want[i] {
+			i, cIdx := i%(width*height), i/(width*height)
+			t.Fatalf("component %d, sample %d,%d = %d, want %d", cIdx, i%width, i/width, got,
+				want[cIdx*width*height+i])
+		}
+	}
+}
+
 // TestEncodeCUSize covers the choice between one 32x32 coding unit and four
 // 16x16 ones. Flat content has nothing to gain from splitting; quadrants that
 // each run a different way cannot share one prediction mode, so they must.
