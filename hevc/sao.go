@@ -155,18 +155,23 @@ func (d *ctuDecoder) saoRow(r int) {
 	}
 
 	for cIdx := range nComp {
+		// A row of coding tree blocks and the lines on both sides of it.
+		lines := int(d.s.ctbSizeY) + 2
+
 		if d.pic.deep() {
 			plane, stride := d.pic.plane16(cIdx)
-			d.fs.saoSrc16[cIdx] = grow(d.fs.saoSrc16[cIdx], len(plane))
+			d.fs.saoSrc16[cIdx] = grow(d.fs.saoSrc16[cIdx], lines*stride)
 			saoPlane(d, plane, stride, cIdx, d.fs.saoSrc16[cIdx], r)
 		} else {
 			plane, stride := d.pic.plane8(cIdx)
-			d.fs.saoSrc8[cIdx] = grow(d.fs.saoSrc8[cIdx], len(plane))
+			d.fs.saoSrc8[cIdx] = grow(d.fs.saoSrc8[cIdx], lines*stride)
 			saoPlane(d, plane, stride, cIdx, d.fs.saoSrc8[cIdx], r)
 		}
 	}
 }
 
+// saoPlane filters a row of coding tree blocks from src, which holds the
+// samples before the filter from the line above that row on.
 func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P, r int) {
 	sw, sh := 1, 1
 	if cIdx > 0 {
@@ -200,16 +205,22 @@ func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P, r in
 	}
 
 	first := r * ctbH
-	if r > 0 && d.fs.saoCopied[cIdx] != r-1 {
-		first--
+	base := max(first-1, 0)
+
+	if r > 0 && d.fs.saoCopied[cIdx] == r-1 {
+		// The line above has been filtered since, and is the one before the
+		// last of those src was left with.
+		copy(src[:stride], src[(base-max(first-ctbH-1, 0))*stride:])
+	} else {
+		first = base
 	}
 
 	d.fs.saoCopied[cIdx] = r
 
-	from := first * stride
 	to := min(min((r+1)*ctbH+1, h)*stride, len(plane))
+	copy(src[(first-base)*stride:], plane[first*stride:to])
 
-	copy(src[from:to], plane[from:to])
+	base *= stride
 
 	d.overRows(picW, func(c0, c1 int) {
 		for ctb := r*picW + c0; ctb < r*picW+c1; ctb++ {
@@ -254,11 +265,11 @@ func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P, r in
 				}
 
 				for x := xlo; x < ilo; x++ {
-					saoSample(d, plane, src, stride, x, y, w, h, sw, sh, p, a, b, shift, maxV)
+					saoSample(d, plane, src, base, stride, x, y, w, h, sw, sh, p, a, b, shift, maxV)
 				}
 
 				for x := ihi; x < xhi; x++ {
-					saoSample(d, plane, src, stride, x, y, w, h, sw, sh, p, a, b, shift, maxV)
+					saoSample(d, plane, src, base, stride, x, y, w, h, sw, sh, p, a, b, shift, maxV)
 				}
 
 				// The next sample whose transform block may differ.
@@ -281,12 +292,12 @@ func saoPlane[P pixel](d *ctuDecoder, plane []P, stride, cIdx int, src []P, r in
 					o := &p.offset
 
 					if band {
-						saoBandRow(plane[y*stride+x:], src[y*stride+x:], run-x, p.band, o,
+						saoBandRow(plane[y*stride+x:], src[y*stride+x-base:], run-x, p.band, o,
 							shift, maxV)
 					} else {
-						base := y*stride + x
-						saoEdgeRow(plane[base:], src[base:],
-							src[base+a[1]*stride+a[0]:], src[base+b[1]*stride+b[0]:],
+						at := y*stride + x - base
+						saoEdgeRow(plane[y*stride+x:], src[at:],
+							src[at+a[1]*stride+a[0]:], src[at+b[1]*stride+b[0]:],
 							run-x, o, maxV)
 					}
 
@@ -312,15 +323,17 @@ func (d *ctuDecoder) saoEnabled(ctb, cIdx int) bool {
 }
 
 // saoSample is 8.7.3 for one sample, for the block edges where a neighbour may
-// be across a tile or slice boundary the filter may not cross.
-func saoSample[P pixel](d *ctuDecoder, plane, src []P, stride, x, y, w, h, sw, sh int,
+// be across a tile or slice boundary the filter may not cross. src begins at
+// sample base of the plane.
+func saoSample[P pixel](d *ctuDecoder, plane, src []P, base, stride, x, y, w, h, sw, sh int,
 	p *saoParams, a, b [2]int, shift int, maxV int32,
 ) {
 	if d.noFilter[d.tbIndex(x*sw, y*sh)] {
 		return
 	}
 
-	v := int32(src[y*stride+x])
+	at := y*stride + x - base
+	v := int32(src[at])
 
 	if p.typeIdx == saoBand {
 		if k := (int(v>>shift) - p.band) & 31; k < 4 {
@@ -339,8 +352,8 @@ func saoSample[P pixel](d *ctuDecoder, plane, src []P, stride, x, y, w, h, sw, s
 		return
 	}
 
-	va := int32(src[(y+a[1])*stride+x+a[0]])
-	vb := int32(src[(y+b[1])*stride+x+b[0]])
+	va := int32(src[at+a[1]*stride+a[0]])
+	vb := int32(src[at+b[1]*stride+b[0]])
 
 	if cat := sign(v-va) + sign(v-vb); cat != 0 {
 		k := cat + 2
