@@ -249,8 +249,13 @@ func parse(src *source) (*file, error) {
 
 // srcFor addresses the file by range when the reader allows it, so only the
 // items a decode reaches are read. Anything else is buffered whole, which is
-// what image.Decode leaves us with: it hands the decoder a bufio.Reader.
+// what image.Decode leaves us with: it hands the decoder a bufio.Reader. A
+// bytes.Buffer holds the file already, and is used as it is.
 func srcFor(r io.Reader) (*source, error) {
+	if b, ok := r.(*bytes.Buffer); ok {
+		return memSource(b.Next(b.Len())), nil
+	}
+
 	ra, raOK := r.(io.ReaderAt)
 	sk, skOK := r.(io.Seeker)
 

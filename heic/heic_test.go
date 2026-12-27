@@ -2195,6 +2195,27 @@ func TestSourcePaths(t *testing.T) {
 			if !bytes.Equal(pixOf(t, ranged), pixOf(t, buffered)) {
 				t.Error("ranged and buffered decodes differ")
 			}
+
+			// A bytes.Buffer is read where it is, and to its end.
+			b := bytes.NewBuffer(bytes.Clone(data))
+
+			inPlace, err := Decode(b)
+			if err != nil {
+				t.Fatalf("in place: %v", err)
+			}
+
+			if !bytes.Equal(pixOf(t, ranged), pixOf(t, inPlace)) || b.Len() != 0 {
+				t.Errorf("ranged and in place decodes differ, %d bytes left", b.Len())
+			}
+
+			src, err := srcFor(bytes.NewBuffer(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if &src.b[0] != &data[0] {
+				t.Error("a bytes.Buffer is copied")
+			}
 		})
 	}
 }
